@@ -9,6 +9,11 @@
         <PackageReference Include="System.Security.Cryptography.Pkcs" />
     </ItemGroup>
 
+    <ItemGroup Condition="'$(TargetFramework)' == 'net10.0' Or '$(TargetFramework)' == 'net11.0'">
+        <!-- Overrides the vulnerable Microsoft.Bcl.Cryptography 10.0.15 pulled transitively by Microsoft.Data.SqlClient 8 (GHSA-jhxf-6qff-p2jg). -->
+        <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    </ItemGroup>
+
     <ItemGroup>
         <ProjectReference Include="..\..\src\Synapse.Outbox.AdoNet\Synapse.Outbox.AdoNet.csproj" />
         <!-- Test-only: lets the end-to-end tests build the documented container
