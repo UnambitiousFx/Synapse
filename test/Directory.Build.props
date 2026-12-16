@@ -26,4 +26,11 @@
         <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" />
         <PackageReference Include="JetBrains.Annotations" />
     </ItemGroup>
+
+    <!-- Microsoft.Testing.Extensions.CodeCoverage 18.12.0 brings System.Text.Json 10.0.10 on net8.0 and net9.0, which
+         NuGet audit fails (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89). Lift it to the patched release until CodeCoverage
+         does; net10.0 and later use the framework's copy. -->
+    <ItemGroup Condition="'$(TargetFramework)' == 'net8.0' Or '$(TargetFramework)' == 'net9.0'">
+        <PackageReference Include="System.Text.Json" />
+    </ItemGroup>
 </Project>
