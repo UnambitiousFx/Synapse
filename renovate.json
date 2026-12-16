@@ -81,14 +81,14 @@
       "matchPackageNames": ["Npgsql", "Microsoft.Bcl.Cryptography"],
       "matchCurrentVersion": "/^11\\./",
       "allowedVersions": "/^11\\./",
-      "groupName": "data clients net11"
+      "groupName": "data clients v11"
     },
     {
       "matchManagers": ["nuget"],
       "matchPackageNames": ["Npgsql", "Microsoft.Bcl.Cryptography"],
       "matchCurrentVersion": "/^10\\./",
       "allowedVersions": "/^10\\./",
-      "groupName": "data clients net10"
+      "groupName": "data clients v10"
     },
     {
       "description": "Microsoft.Data.SqlClient is pinned per target framework too (net8.0/net9.0 on 7.x, net10.0/net11.0 on 8.x); lock each occurrence to its own major for the same reason as above.",
@@ -96,14 +96,14 @@
       "matchPackageNames": ["Microsoft.Data.SqlClient"],
       "matchCurrentVersion": "/^8\\./",
       "allowedVersions": "/^8\\./",
-      "groupName": "sqlclient net10-net11"
+      "groupName": "sqlclient v8"
     },
     {
       "matchManagers": ["nuget"],
       "matchPackageNames": ["Microsoft.Data.SqlClient"],
       "matchCurrentVersion": "/^7\\./",
       "allowedVersions": "/^7\\./",
-      "groupName": "sqlclient net8-net9"
+      "groupName": "sqlclient v7"
     }
   ]
 }
