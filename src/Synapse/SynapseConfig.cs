@@ -31,15 +31,15 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
     private readonly Dictionary<Type, Action<IRequestRegistrationVisitor>> _visits = new();
 
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
-    private Type _contextFactory = typeof(DefaultContextFactory);
+    private Type? _contextFactory;
 
-    private EmitMode _defaultPublisherMode = EmitMode.Now;
-
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
-    private Type _eventOrchestrator = typeof(SequentialEventOrchestrator);
+    private EmitMode? _defaultPublisherMode;
 
     [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
-    private Type _eventOutBoxStorage = typeof(InMemoryEventOutboxStorage);
+    private Type? _eventOrchestrator;
+
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+    private Type? _eventOutBoxStorage;
 
     private ServiceLifetime _eventOutBoxStorageLifetime = ServiceLifetime.Singleton;
 
@@ -538,23 +538,31 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
         // After the loop: conditional registrations add their visits inside their action.
         services.RecordRequestRegistrations(_visits);
 
-        services.AddSingleton(SynapseRegistry.Create(services,
-            RequestProbeVisitor.Collect(_visits), _eventProbes));
-
-        // If the storage type is already registered as itself (e.g. AddEfCoreEventOutbox<TContext>()),
-        // forward IEventOutboxStorage to that registration instead of adding an independent descriptor
-        // for the same implementation type — two descriptors mean two instances per scope, so a caller
-        // who injects the concrete type directly never sees what IEventOutboxStorage consumers wrote.
-        var ownRegistration = services.FirstOrDefault(d => d.ServiceType == _eventOutBoxStorage);
-        services.Add(ownRegistration is not null
-            ? new ServiceDescriptor(typeof(IEventOutboxStorage),
-                sp => sp.GetRequiredService(_eventOutBoxStorage), ownRegistration.Lifetime)
-            : new ServiceDescriptor(typeof(IEventOutboxStorage), _eventOutBoxStorage,
-                _eventOutBoxStorageLifetime));
-        if (_inMemoryOutboxProductionWarning)
+        // The registry replaces the one of an earlier AddSynapse call, so it carries that call's probes over.
+        var earlier = services.LastOrDefault(d => d.ServiceType == typeof(SynapseRegistry))?.ImplementationInstance
+            as SynapseRegistry;
+        if (earlier is not null)
         {
-            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, InMemoryOutboxProductionCheck>());
+            foreach (var (type, probe) in earlier.EventProbes)
+            {
+                _eventProbes.TryAdd(type, probe);
+            }
         }
+
+        services.AddSingleton(SynapseRegistry.Create(services, RequestProbeVisitor.Collect(services), _eventProbes));
+
+        // A default never replaces what an earlier AddSynapse call chose: a module that only adds its handlers must
+        // not move the application's outbox back to memory. An explicit choice replaces it.
+        if (_eventOutBoxStorage is not null)
+        {
+            services.Add(OutboxStorageDescriptor(_eventOutBoxStorage));
+        }
+        else
+        {
+            services.TryAdd(OutboxStorageDescriptor(typeof(InMemoryEventOutboxStorage)));
+        }
+
+        ApplyInMemoryOutboxProductionWarning();
 
         if (_outboxDispatcherConfigure is not null)
         {
@@ -567,29 +575,86 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
             services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SynapseValidationStartup>());
         }
 
-        services.AddScoped(typeof(IContextFactory), _contextFactory);
-        services.AddScoped(typeof(IEventOrchestrator), _eventOrchestrator);
+        if (_contextFactory is not null)
+        {
+            services.AddScoped(typeof(IContextFactory), _contextFactory);
+        }
+        else
+        {
+            services.TryAddScoped<IContextFactory, DefaultContextFactory>();
+        }
 
-        services.Configure<PublisherOptions>(options => { options.DefaultMode = _defaultPublisherMode; });
+        if (_eventOrchestrator is not null)
+        {
+            services.AddScoped(typeof(IEventOrchestrator), _eventOrchestrator);
+        }
+        else
+        {
+            services.TryAddScoped<IEventOrchestrator, SequentialEventOrchestrator>();
+        }
+
+        if (_defaultPublisherMode is { } mode)
+        {
+            services.Configure<PublisherOptions>(options => { options.DefaultMode = mode; });
+        }
+
         services.Configure<EventDispatcherOptions>(options =>
         {
             options.DispatchStrategy = DispatchStrategy.Immediate;
-            if (options.Dispatchers.Count != 0)
-            {
-                options.Dispatchers = options.Dispatchers.Concat(_eventDispatchers)
-                    .ToDictionary(x => x.Key, x => x.Value);
-            }
-            else
-            {
-                options.Dispatchers = _eventDispatchers;
-            }
+            Merge(_eventDispatchers, options.Dispatchers);
         });
         services.Configure<OutboxOptions>(options => { _outboxConfigure(options); });
         services.Configure<InvokerOptions>(opts =>
         {
-            opts.RequestDispatchers = _requestDispatchers;
-            opts.VoidRequestDispatchers = _voidRequestDispatchers;
-            opts.StreamRequestDispatchers = _streamRequestDispatchers;
+            Merge(_requestDispatchers, opts.RequestDispatchers);
+            Merge(_voidRequestDispatchers, opts.VoidRequestDispatchers);
+            Merge(_streamRequestDispatchers, opts.StreamRequestDispatchers);
         });
     }
+
+    // Two AddSynapse calls can know the same type: a generated RegisterGroup also covers the events of the assemblies
+    // it references. Both delegates then do the same thing, so the first one stays.
+    private static void Merge<TDelegate>(Dictionary<Type, TDelegate> source, Dictionary<Type, TDelegate> target)
+    {
+        foreach (var (type, dispatcher) in source)
+        {
+            target.TryAdd(type, dispatcher);
+        }
+    }
+
+    // If the storage type is already registered as itself (e.g. AddEfCoreEventOutbox<TContext>()),
+    // forward IEventOutboxStorage to that registration instead of adding an independent descriptor
+    // for the same implementation type — two descriptors mean two instances per scope, so a caller
+    // who injects the concrete type directly never sees what IEventOutboxStorage consumers wrote.
+    private ServiceDescriptor OutboxStorageDescriptor(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+        Type storage)
+    {
+        var ownRegistration = services.FirstOrDefault(d => d.ServiceType == storage);
+        return ownRegistration is not null
+            ? new ServiceDescriptor(typeof(IEventOutboxStorage),
+                sp => sp.GetRequiredService(storage), ownRegistration.Lifetime)
+            : new ServiceDescriptor(typeof(IEventOutboxStorage), storage, _eventOutBoxStorageLifetime);
+    }
+
+    // Disabling the warning in any AddSynapse call disables it for the application, whatever the order of the calls.
+    private void ApplyInMemoryOutboxProductionWarning()
+    {
+        if (!_inMemoryOutboxProductionWarning)
+        {
+            services.TryAddSingleton<InMemoryOutboxWarningDisabled>();
+            foreach (var check in services
+                         .Where(d => !d.IsKeyedService &&
+                                     d.ImplementationType == typeof(InMemoryOutboxProductionCheck)).ToArray())
+            {
+                services.Remove(check);
+            }
+        }
+        else if (services.All(d => d.ServiceType != typeof(InMemoryOutboxWarningDisabled)))
+        {
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, InMemoryOutboxProductionCheck>());
+        }
+    }
+
+    private sealed class InMemoryOutboxWarningDisabled;
 }

@@ -1,0 +1,7 @@
+codecov:
+  notify:
+    # CI uploads coverage twice (the Ubuntu tests and the database tests): judging the first one alone fails the patch check.
+    after_n_builds: 2
+
+comment:
+  after_n_builds: 2

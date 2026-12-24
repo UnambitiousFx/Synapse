@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.Validation;
@@ -17,16 +18,13 @@ internal sealed class RequestProbeVisitor : IRequestRegistrationVisitor
         _probes = probes;
     }
 
+    // Replays what every AddSynapse call recorded so far, not only the last one.
     public static IReadOnlyDictionary<Type, Func<IPipelineDescriber, PipelineDescription?>> Collect(
-        IReadOnlyDictionary<Type, Action<IRequestRegistrationVisitor>> visits)
+        IServiceCollection services)
     {
         var probes = new Dictionary<Type, Func<IPipelineDescriber, PipelineDescription?>>();
         var visitor = new RequestProbeVisitor(probes);
-        foreach (var visit in visits.Values)
-        {
-            visit(visitor);
-        }
-
+        services.AddRequestRegistrationVisitor(visitor);
         return probes;
     }
 
