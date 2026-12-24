@@ -7,7 +7,7 @@ namespace UnambitiousFx.Synapse.Pipelines;
 
 /// <summary>
 ///     Logging behavior for requests that do not produce a response.
-///     Logs timing and success/failure for each request of type <typeparamref name="TRequest" />.
+///     Logs timing and outcome (success, failure, cancellation or exception) for each request of type <typeparamref name="TRequest" />.
 /// </summary>
 /// <typeparam name="TRequest">The request type.</typeparam>
 public sealed class SimpleLoggingBehavior<TRequest> : IRequestPipelineBehavior<TRequest>
@@ -31,7 +31,23 @@ public sealed class SimpleLoggingBehavior<TRequest> : IRequestPipelineBehavior<T
         var startedAt = Stopwatch.GetTimestamp();
         var requestName = typeof(TRequest).Name;
 
-        var result = await next(request, cancellationToken);
+        Result result;
+        try
+        {
+            result = await next(request, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Request {RequestName} canceled after {ElapsedTime}",
+                requestName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Request {RequestName} threw after {ElapsedTime}",
+                requestName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
 
         var elapsedTime = Stopwatch.GetElapsedTime(startedAt);
         if (result.TryGetFailure(out var errors))
@@ -50,7 +66,7 @@ public sealed class SimpleLoggingBehavior<TRequest> : IRequestPipelineBehavior<T
 
 /// <summary>
 ///     Logging behavior for requests that produce a response.
-///     Logs timing and success/failure for each request of type <typeparamref name="TRequest" />.
+///     Logs timing and outcome (success, failure, cancellation or exception) for each request of type <typeparamref name="TRequest" />.
 /// </summary>
 /// <typeparam name="TRequest">The request type.</typeparam>
 /// <typeparam name="TResponse">The response type.</typeparam>
@@ -76,7 +92,23 @@ public sealed class SimpleLoggingBehavior<TRequest, TResponse> : IRequestPipelin
         var startedAt = Stopwatch.GetTimestamp();
         var requestName = typeof(TRequest).Name;
 
-        var result = await next(request, cancellationToken);
+        Result<TResponse> result;
+        try
+        {
+            result = await next(request, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Request {RequestName} canceled after {ElapsedTime}",
+                requestName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Request {RequestName} threw after {ElapsedTime}",
+                requestName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
 
         var elapsedTime = Stopwatch.GetElapsedTime(startedAt);
         if (!result.TryGet(out _, out var error))
@@ -95,7 +127,7 @@ public sealed class SimpleLoggingBehavior<TRequest, TResponse> : IRequestPipelin
 
 /// <summary>
 ///     Logging behavior for events.
-///     Logs timing and success/failure for each event of type <typeparamref name="TEvent" />.
+///     Logs timing and outcome (success, failure, cancellation or exception) for each event of type <typeparamref name="TEvent" />.
 /// </summary>
 /// <typeparam name="TEvent">The event type.</typeparam>
 public sealed class SimpleLoggingEventBehavior<TEvent> : IEventPipelineBehavior<TEvent>
@@ -119,7 +151,23 @@ public sealed class SimpleLoggingEventBehavior<TEvent> : IEventPipelineBehavior<
         var startedAt = Stopwatch.GetTimestamp();
         var eventName = typeof(TEvent).Name;
 
-        var result = await next(@event, cancellationToken);
+        Result result;
+        try
+        {
+            result = await next(@event, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("Event {EventName} canceled after {ElapsedTime}",
+                eventName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Event {EventName} threw after {ElapsedTime}",
+                eventName, Stopwatch.GetElapsedTime(startedAt));
+            throw;
+        }
 
         var elapsedTime = Stopwatch.GetElapsedTime(startedAt);
         if (result.TryGetFailure(out var error))

@@ -12,7 +12,7 @@ Synapse exposes structured logging, distributed tracing, metrics, and health che
 
 ### `SimpleLoggingBehavior<TRequest, TResponse>` / `SimpleLoggingEventBehavior<TEvent>`
 
-Logs the name of each request or event and the elapsed time after the handler completes. The behaviors are typed; register a closed pair per handler (`SimpleLoggingBehavior<TRequest>` for void requests):
+Logs the name of each request or event, the elapsed time and the outcome. The behaviors are typed; register a closed pair per handler (`SimpleLoggingBehavior<TRequest>` for void requests):
 
 ```csharp
 services.AddSynapse(cfg =>
@@ -31,9 +31,20 @@ To apply logging across every handler without naming each pair, make an open-gen
 Sample output:
 
 ```
-info: Synapse[0] Handling CreateTaskCommand
-info: Synapse[0] CreateTaskCommand completed in 4ms
+info: UnambitiousFx.Synapse.Pipelines.SimpleLoggingBehavior[0]
+      Request CreateTaskCommand handled in 00:00:00.0041230
 ```
+
+The level depends on the outcome:
+
+| Outcome | Level |
+|---|---|
+| Success | Information |
+| Failure returned | Warning, with the error message |
+| `OperationCanceledException` while the request's token is canceled | Information |
+| Any other exception | Error, with the exception |
+
+An exception is logged, then rethrown unchanged.
 
 ### `LoggingEnrichmentBehavior<TRequest, TResponse>`
 
