@@ -1714,6 +1714,66 @@ public sealed class GeneratorBehaviorTests
         AssertGeneratedCompiles(source);
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("[assembly: System.Runtime.CompilerServices.InternalsVisibleTo(\"TestAssembly\")]", true)]
+    public void EventInfo_InternalTypesInReferencedAssembly_EmittedOnlyWhenAccessible(string assemblyAttribute,
+        bool accessible)
+    {
+        // Arrange (Given) — a module that keeps its handler, and one of its events, internal (#251)
+        var referencedSource = $$"""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using UnambitiousFx.Functional;
+            using UnambitiousFx.Synapse.Abstractions;
+
+            {{assemblyAttribute}}
+
+            namespace Catalog;
+
+            public sealed record BookAdded(string Title) : IEvent;
+            internal sealed record BookIndexed(string Title) : IEvent;
+
+            internal static class Hidden
+            {
+                public sealed record Nested : IEvent;
+            }
+
+            [EventHandler<BookAdded>]
+            internal sealed class IndexBook : IEventHandler<BookAdded>
+            {
+                public ValueTask<Result> HandleAsync(BookAdded @event, CancellationToken ct = default)
+                    => ValueTask.FromResult(Result.Success());
+            }
+            """;
+        const string mainSource = """
+            using System.Threading;
+            using System.Threading.Tasks;
+            using UnambitiousFx.Functional;
+            using UnambitiousFx.Synapse.Abstractions;
+
+            namespace Shop;
+
+            [EventHandler<Catalog.BookAdded>]
+            internal sealed class NotifyShop : IEventHandler<Catalog.BookAdded>
+            {
+                public ValueTask<Result> HandleAsync(Catalog.BookAdded @event, CancellationToken ct = default)
+                    => ValueTask.FromResult(Result.Success());
+            }
+            """;
+
+        // Act (When)
+        var generated = RunGeneratorWithReference(referencedSource, mainSource);
+
+        // Assert (Then)
+        Assert.Contains("typeof(global::Catalog.BookAdded)", generated);
+        Assert.Contains("typeof(global::Shop.NotifyShop)", generated);
+        Assert.Equal(accessible, generated.Contains("global::Catalog.IndexBook"));
+        Assert.Equal(accessible, generated.Contains("global::Catalog.BookIndexed"));
+        Assert.Equal(accessible, generated.Contains("global::Catalog.Hidden.Nested"));
+        AssertGeneratedCompiles(mainSource, referencedSource);
+    }
+
     // ── Helpers ───────────────────────────────────────────────────────────
 
     /// <summary>
@@ -1721,12 +1781,23 @@ public sealed class GeneratorBehaviorTests
     ///     compiler errors — the core regression guard: an open-generic behavior closed over a handler that
     ///     violates its constraints would surface as CS0453 (and friends) here.
     /// </summary>
-    private static void AssertGeneratedCompiles(string source)
+    private static void AssertGeneratedCompiles(string source, string? referencedSource = null)
     {
+        var references = GetMetadataReferences();
+        if (referencedSource is not null)
+        {
+            references = references.Append(CSharpCompilation.Create(
+                "ReferencedAssembly",
+                [CSharpSyntaxTree.ParseText(referencedSource)],
+                GetMetadataReferences(),
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
+                    nullableContextOptions: NullableContextOptions.Enable)).ToMetadataReference());
+        }
+
         var compilation = CSharpCompilation.Create(
             "TestAssembly",
             [CSharpSyntaxTree.ParseText(source)],
-            GetMetadataReferences(),
+            references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary,
                 nullableContextOptions: NullableContextOptions.Enable));
 

@@ -109,6 +109,10 @@ public sealed class CloseEnvelopeHandler(EnvelopesDbContext db, IInvoker invoker
 }
 ```
 
+If the rollback to the savepoint itself fails, the enclosing scopes refuse to commit and throw an
+`InvalidOperationException`: writes that were meant to be undone may still be in the transaction. Rolling back an
+enclosing scope undoes them, so the scopes around that one can commit again.
+
 This also covers a transaction the application opened itself on the first context: the Synapse scope becomes a
 savepoint in it and leaves the commit to you.
 
