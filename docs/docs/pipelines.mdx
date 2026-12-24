@@ -211,7 +211,7 @@ The `SYN102` analyzer does not evaluate constraints that reference the behavior'
 
 ### `SimpleLoggingBehavior<TRequest, TResponse>` / `SimpleLoggingEventBehavior<TEvent>`
 
-Logs the request or event name and elapsed time. Register the closed pair for each handler (`SimpleLoggingBehavior<TRequest>` for void requests):
+Logs the request or event name, the elapsed time and the outcome, including a cancellation or an exception, which is rethrown unchanged ([levels](./observability.mdx#structured-logging-with-built-in-behaviors)). Register the closed pair for each handler (`SimpleLoggingBehavior<TRequest>` for void requests):
 
 ```csharp
 cfg.RegisterRequestPipelineBehavior<
