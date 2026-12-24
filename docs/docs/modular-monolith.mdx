@@ -72,6 +72,8 @@ trace > scope > access > validation > handler < validation < access < scope < tr
 
 A behavior that returns a `Result.Failure` without calling `next` (for example `access`) skips everything inside it and the handler.
 
+A module can also call `AddSynapse` itself, from its own `AddModuleA()` for example. The handlers of every call are kept, and a setting such as the outbox storage or the default publishing mode only changes when a call sets it explicitly (the last explicit value wins). Register each group once: a group added by two calls registers its event handlers twice.
+
 ## Events across modules
 
 An event emitted in `ModuleA` reaches an `IEventHandler<T>` declared in `ModuleB` as long as both groups are registered. With [`EmitMode.Outbox`](./outbox), the event is delivered on `IOutboxCommit.CommitAsync`, so commit only after your transaction succeeds.
