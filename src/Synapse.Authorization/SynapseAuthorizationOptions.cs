@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.Authorization;
 
@@ -52,6 +53,8 @@ public sealed class SynapseAuthorizationOptions
     ///     (or a subclass). Transports map the type to 401 / 404 / 403, so another type throws an
     ///     <see cref="InvalidOperationException" /> rather than turn a denial into another status. Only the resource
     ///     policy decides whether a denial hides the resource (<see cref="ResourceAccess.Hidden" />).
+    ///     Put <see cref="FailureMetadataKeys.MissingPermission" /> in the metadata of the failure of a missing role or
+    ///     scope, as the default failure does, so that the MCP package does not answer "not found" for it.
     /// </remarks>
     public Func<AuthorizationDenial, Failure?>? DenialFailure { get; set; }
 

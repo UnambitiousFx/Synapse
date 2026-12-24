@@ -2,6 +2,7 @@ using JetBrains.Annotations;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Protocol;
 using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.ModelContextProtocol.Tests;
 
@@ -12,7 +13,8 @@ public sealed class DefaultMcpFailurePolicyTests
     [
         new NotFoundFailure("Loan", "42"),
         new UnauthorizedFailure("You may not read loan 42."),
-        new AggregateFailure([new BadRequestFailure("bad page"), new UnauthorizedFailure("no")])
+        new AggregateFailure([new BadRequestFailure("bad page"), new UnauthorizedFailure("no")]),
+        new AggregateFailure([MissingScope(), new UnauthorizedFailure("no")])
     ];
 
     [Theory]
@@ -29,6 +31,21 @@ public sealed class DefaultMcpFailurePolicyTests
         Assert.True(result.IsError);
         Assert.Equal($"{FailureCodes.NotFound}: {DefaultMcpFailurePolicy.HiddenMessage}", Text(result));
         Assert.Equal(FailureCodes.NotFound, result.Meta![SynapseMcpMeta.FailureCode]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ToToolError_WithHideExistence_ShowsAMissingScope()
+    {
+        // Arrange (Given)
+        var sut = CreateSut(hideExistence: true);
+
+        // Act (When)
+        var result = sut.ToToolError(MissingScope());
+
+        // Assert (Then)
+        Assert.True(result.IsError);
+        Assert.Equal($"{FailureCodes.Unauthorized}: Requires scope 'write'.", Text(result));
+        Assert.Equal(FailureCodes.Unauthorized, result.Meta![SynapseMcpMeta.FailureCode]!.GetValue<string>());
     }
 
     [Fact]
@@ -237,6 +254,12 @@ public sealed class DefaultMcpFailurePolicyTests
 
         // Assert (Then)
         Assert.StartsWith($"{failure.Code}: ", Text(result));
+    }
+
+    private static UnauthorizedFailure MissingScope()
+    {
+        return new UnauthorizedFailure("Requires scope 'write'.",
+            new Dictionary<string, object?> { [FailureMetadataKeys.MissingPermission] = "write" });
     }
 
     private const string Secret = "Password=hunter2";

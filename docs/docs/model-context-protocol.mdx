@@ -82,7 +82,7 @@ A tool error is a `CallToolResult` with `IsError = true`. The model reads it and
 
 | Option            | Default | Effect |
 | ----------------- | ------- | ------ |
-| `HideExistence`   | `true`  | `NotFoundFailure` and `UnauthorizedFailure` give the same `NOT_FOUND` answer. |
+| `HideExistence`   | `true`  | `NotFoundFailure` and `UnauthorizedFailure` give the same `NOT_FOUND` answer, except for a missing role or scope. |
 | `ListValidationErrors` | `true` | A `ValidationFailure` lists each error with its field and code, in the text and in `_meta`. |
 | `MaxAnswerLength` | `null`  | Longer answers are cut to this many UTF-16 code units and flagged (or refused, see `OversizedAnswer`). `null` means no limit. |
 | `OversizedAnswer` | `Truncate` | `Refuse` answers a tool error instead of a cut answer; `None` sends it whole. |
@@ -99,6 +99,13 @@ NOT_FOUND: The requested item was not found.
 ```
 
 The original message is dropped too, because a not-found message often names the item it looked for. An `AggregateFailure` holding either failure is hidden the same way. Turn it off only when every caller may know which items exist.
+
+A missing role or scope is not hidden, because it says nothing about an item: the assistant reads `UNAUTHORIZED: Requires scope 'write'.` instead of searching for another identifier. [`Synapse.Authorization`](./authorization) marks those failures with the `FailureMetadataKeys.MissingPermission` metadata key. An `UnauthorizedFailure` without that mark stays hidden, so add it to your own failures only when they do not depend on the targeted item:
+
+```csharp
+new UnauthorizedFailure("Requires the 'write' scope.",
+    new Dictionary<string, object?> { [FailureMetadataKeys.MissingPermission] = "write" });
+```
 
 ### Answer capping
 
@@ -189,7 +196,7 @@ A type missing from the context throws `InvalidOperationException` naming the ty
 | `NotFoundFailure`, `UnauthorizedFailure` (with `HideExistence`) | `NOT_FOUND: The requested item was not found.` |
 | `ExceptionalFailure`, alone or at any depth inside an `AggregateFailure` | `<code>: An unexpected error occurred.` — exception messages can hold internals |
 | `ValidationFailure`, alone or inside an `AggregateFailure` (with `ListValidationErrors`) | `<code>: Some fields are not valid.` then one line per error (see below) |
-| Anything else | `<code>: <message>` |
+| Anything else, including an `UnauthorizedFailure` marked with `FailureMetadataKeys.MissingPermission` | `<code>: <message>` |
 
 The rows apply in this order, so existence hiding and exception hiding win over the validation list. The code is also in `_meta` under `unambitiousfx.synapse/failureCode`, so a client can branch on it without parsing the text.
 
