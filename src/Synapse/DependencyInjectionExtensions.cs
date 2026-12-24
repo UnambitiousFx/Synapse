@@ -27,6 +27,11 @@ public static class DependencyInjectionExtensions
     /// <param name="services">The service collection to add the mediator services to.</param>
     /// <param name="configure">A delegate to configure the mediator services.</param>
     /// <returns>The IServiceCollection with the mediator services added.</returns>
+    /// <remarks>
+    ///     Can be called several times, for example once per module: the handlers of every call are kept. A setting
+    ///     (outbox storage, publishing mode, event orchestrator, context factory) keeps its value until another call
+    ///     sets it explicitly; the last explicit value wins.
+    /// </remarks>
     public static IServiceCollection AddSynapse(this IServiceCollection services,
         Action<ISynapseConfig> configure)
     {
