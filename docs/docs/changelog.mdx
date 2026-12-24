@@ -97,7 +97,7 @@ This page records issues discovered and resolved while hardening the library. Al
 | ID | Summary | Severity |
 |---|---|---|
 | [076](https://github.com/UnambitiousFx/Synapse/blob/main/docs/known-issues/076-native-aot-skips-authorization-behaviors-for-value-type-requests.md) | Under Native AOT the open-generic authorization registration was silently dropped for value-type requests, so they ran with no authorization and no error; the behaviors are now registered closed per handler shape through a request-registration visitor | **High** |
-| [083](https://github.com/UnambitiousFx/Synapse/blob/fix/256-mcp-missing-scope/docs/known-issues/083-mcp-answers-not-found-for-a-missing-scope-or-role.md) | With `HideExistence` on, `DefaultMcpFailurePolicy` answered `NOT_FOUND` for a missing scope or role, as for a denied resource, so an assistant searched for another identifier instead of reporting a missing permission; `Synapse.Authorization` now marks those two failures and the policy shows them | Medium |
+| [083](https://github.com/UnambitiousFx/Synapse/blob/main/docs/known-issues/083-mcp-answers-not-found-for-a-missing-scope-or-role.md) | With `HideExistence` on, `DefaultMcpFailurePolicy` answered `NOT_FOUND` for a missing scope or role, as for a denied resource, so an assistant searched for another identifier instead of reporting a missing permission; `Synapse.Authorization` now marks those two failures and the policy shows them | Medium |
 
 ---
 
