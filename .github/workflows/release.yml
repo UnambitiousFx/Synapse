@@ -73,27 +73,48 @@ jobs:
         if: steps.next.outputs.new_release_published == 'true'
         run: dotnet build Synapse.slnx --no-restore --configuration Release /p:Version=${{ steps.next.outputs.new_release_version }}
 
-      - name: NuGet login (OIDC)
+      # semantic-release refuses to tag once main has moved on, and packages cannot be taken back from NuGet:
+      # check again after the build, and leave the release to the newer run.
+      - name: Check main has not moved on
         if: steps.next.outputs.new_release_published == 'true'
+        id: main
+        run: |
+          remote=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          if [ "$remote" = "$(git rev-parse HEAD)" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main moved on to $remote, the newer run releases."
+          fi
+
+      - name: NuGet login (OIDC)
+        if: steps.main.outputs.current == 'true'
         uses: NuGet/login@v1
         id: nuget_login
         with:
           user: ${{ secrets.NUGET_USER }}
 
       - name: Publish to NuGet
-        if: steps.next.outputs.new_release_published == 'true'
+        if: steps.main.outputs.current == 'true'
         run: |
           dotnet nuget push ./local_packages/*.nupkg --api-key ${{ steps.nuget_login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
           dotnet nuget push ./local_packages/*.snupkg --api-key ${{ steps.nuget_login.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
 
       - name: Create tag and GitHub release
-        if: steps.next.outputs.new_release_published == 'true'
+        if: steps.main.outputs.current == 'true'
+        id: tag
         uses: cycjimmy/semantic-release-action@v8
         with:
           semantic_version: ${{ env.SEMANTIC_RELEASE_VERSION }}
           extra_plugins: ${{ env.SEMANTIC_RELEASE_PLUGINS }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Without its tag, the next run would compute the same version again and NuGet would skip its packages.
+      - name: Fail if the published version was not tagged
+        if: steps.main.outputs.current == 'true' && steps.tag.outputs.new_release_published != 'true'
+        run: |
+          echo "::error::${{ steps.next.outputs.new_release_version }} is on NuGet without a tag. Push tag v${{ steps.next.outputs.new_release_version }} on $(git rev-parse HEAD) before the next release."
+          exit 1
 
       # unambitiousfx.com builds these docs from main and the release tags, so it is redeployed after
       # every run, released or not, to pick up `docs:` fixes too. GITHUB_TOKEN cannot start workflows
