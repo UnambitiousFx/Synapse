@@ -345,6 +345,7 @@ Releases are automatic. Every push to `main` that passes CI runs [semantic-relea
 
 - `feat:` → minor, `fix:`/`perf:` → patch, `!` or a `BREAKING CHANGE:` footer → major; other types don't release.
 - The packages are pushed to NuGet first, then the `vX.Y.Z` tag and the GitHub release (generated notes, `.nupkg` attached) are created.
+- If `main` moves on before the packages are pushed, the run publishes nothing and the newer run releases. If a run fails because a published version was not tagged, push the tag it names before the next release.
 
 PRs are squash-merged with the PR title as the commit message, so the PR title must follow Conventional Commits (checked by `.github/workflows/pr-title.yml`).
 
