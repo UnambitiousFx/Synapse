@@ -1241,7 +1241,7 @@ public class SynapseGenerator : IIncrementalGenerator
         }
 
         // Iterate through all named types in the compilation
-        var visitor = new EventInfoSymbolVisitor(iEventSymbol, iEventHandlerSymbol, eventTypes, handlerTypes);
+        var visitor = new EventInfoSymbolVisitor(compilation, iEventSymbol, iEventHandlerSymbol, eventTypes, handlerTypes);
         visitor.Visit(compilation.GlobalNamespace);
 
         return new EventInfo(eventTypes.ToImmutableArray(), handlerTypes.ToImmutableArray());
@@ -1454,17 +1454,20 @@ public class SynapseGenerator : IIncrementalGenerator
     /// </summary>
     private class EventInfoSymbolVisitor : SymbolVisitor
     {
+        private readonly Compilation _compilation;
         private readonly HashSet<string> _eventTypes;
         private readonly HashSet<string> _handlerTypes;
         private readonly INamedTypeSymbol? _iEventHandlerSymbol;
         private readonly INamedTypeSymbol _iEventSymbol;
 
         public EventInfoSymbolVisitor(
+            Compilation compilation,
             INamedTypeSymbol iEventSymbol,
             INamedTypeSymbol? iEventHandlerSymbol,
             HashSet<string> eventTypes,
             HashSet<string> handlerTypes)
         {
+            _compilation = compilation;
             _iEventSymbol = iEventSymbol;
             _iEventHandlerSymbol = iEventHandlerSymbol;
             _eventTypes = eventTypes;
@@ -1487,16 +1490,18 @@ public class SynapseGenerator : IIncrementalGenerator
             // type's own arity or from a generic enclosing type, so the whole containing chain is inspected. Closed
             // constructions never reach this visitor — it walks declarations — so such events fall back to
             // runtime dispatch.
-            var carriesTypeParameter = ContainsTypeParameter(symbol);
+            var canEmit = !ContainsTypeParameter(symbol);
 
+            // The walk covers referenced assemblies, whose internal types the generated code cannot name (CS0122).
+            // That assembly's own RegisterGroup registers and preserves them.
             // Check if this type implements IEvent
-            if (!carriesTypeParameter && ImplementsIEvent(symbol))
+            if (canEmit && ImplementsIEvent(symbol) && IsAccessible(symbol))
             {
                 _eventTypes.Add(ToEmitName(symbol));
             }
 
             // Check if this type implements IEventHandler<T>
-            if (!carriesTypeParameter && _iEventHandlerSymbol != null && ImplementsIEventHandler(symbol))
+            if (canEmit && _iEventHandlerSymbol != null && ImplementsIEventHandler(symbol) && IsAccessible(symbol))
             {
                 _handlerTypes.Add(ToEmitName(symbol));
             }
@@ -1506,6 +1511,11 @@ public class SynapseGenerator : IIncrementalGenerator
             {
                 nestedType.Accept(this);
             }
+        }
+
+        private bool IsAccessible(INamedTypeSymbol symbol)
+        {
+            return _compilation.IsSymbolAccessibleWithin(symbol, _compilation.Assembly);
         }
 
         private bool ImplementsIEvent(INamedTypeSymbol typeSymbol)
