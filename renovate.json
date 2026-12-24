@@ -104,6 +104,20 @@
       "matchCurrentVersion": "/^7\\./",
       "allowedVersions": "/^7\\./",
       "groupName": "sqlclient v7"
+    },
+    {
+      "description": "ModelContextProtocol requires the exact same version of ModelContextProtocol.Core, so both move together.",
+      "matchManagers": ["nuget"],
+      "matchPackageNames": ["ModelContextProtocol", "ModelContextProtocol.Core"],
+      "groupName": "mcp sdk"
+    },
+    {
+      "description": "ModelContextProtocol 2.5 no longer supports net8.0/net9.0: lock the occurrences of those TFMs to 2.4.x.",
+      "matchManagers": ["nuget"],
+      "matchPackageNames": ["ModelContextProtocol", "ModelContextProtocol.Core"],
+      "matchCurrentVersion": "/^2\\.4\\./",
+      "allowedVersions": "/^2\\.4\\./",
+      "groupName": "mcp sdk v2.4"
     }
   ]
 }

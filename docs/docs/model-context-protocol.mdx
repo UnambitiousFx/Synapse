@@ -19,18 +19,26 @@ It is the MCP counterpart of [`IHttpInvoker`](./aspnetcore).
   <TabItem value="cli" label=".NET CLI" default>
     ```bash
     dotnet add package UnambitiousFx.Synapse.ModelContextProtocol
-    dotnet add package ModelContextProtocol   # the MCP server: AddMcpServer, WithTools, transports
+    # the MCP server: AddMcpServer, WithTools, transports
+    # on .NET 8 and .NET 9, add: --version 2.4.1
+    dotnet add package ModelContextProtocol
     ```
   </TabItem>
   <TabItem value="packageref" label="PackageReference">
     ```xml
     <PackageReference Include="UnambitiousFx.Synapse.ModelContextProtocol" Version="*" />
+    <!-- .NET 10 and later; use Version="2.4.*" on .NET 8 and .NET 9 -->
     <PackageReference Include="ModelContextProtocol" Version="*" />
     ```
   </TabItem>
 </Tabs>
 
 The package only depends on `ModelContextProtocol.Core`, so you pick the hosting package yourself: `ModelContextProtocol` for stdio, `ModelContextProtocol.AspNetCore` for HTTP.
+
+The version of these packages depends on your target framework:
+
+- **.NET 8 and .NET 9**: stay on 2.4.x. 2.5.0 no longer targets those frameworks, and creating a tool fails there with a `MissingMethodException`.
+- **.NET 10 and later**: use 2.5.0 or later. Each version requires the exact same version of `ModelContextProtocol.Core`, so a 2.4.x hosting package conflicts with the one this package needs.
 
 ## Setup
 
