@@ -74,6 +74,25 @@ public sealed class DenialFailureTests
     }
 
     [Theory]
+    [InlineData("role", true)]
+    [InlineData("scope", true)]
+    [InlineData("resource", false)]
+    [InlineData("hidden", false)]
+    public async Task InvokeAsync_WithDefaultFailure_MarksOnlyAMissingRoleOrScope(string scenario, bool marked)
+    {
+        // Arrange (Given)
+        await using var provider = BuildProvider(_ => { });
+
+        // Act (When)
+        var failure = await DenyAsync(provider, scenario);
+
+        // Assert (Then)
+        var denial = Assert.Single(provider.GetRequiredService<DenialLog>().Denials);
+        Assert.Equal(marked, failure.Metadata.TryGetValue(FailureMetadataKeys.MissingPermission, out var permission));
+        Assert.Equal(marked ? denial.Requirement : null, permission);
+    }
+
+    [Theory]
     [MemberData(nameof(Denials))]
     public async Task InvokeAsync_WhenDenialFailureChangesTheType_Throws(string scenario,
         AuthorizationDenialReason reason)

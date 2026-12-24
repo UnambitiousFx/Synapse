@@ -1,4 +1,5 @@
 using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.Authorization;
 
@@ -51,7 +52,7 @@ internal static class AuthorizationChecks
 
         return new Denied(
             new AuthorizationDenial(requiresRole, AuthorizationDenialReason.MissingRole, principal.Id, role),
-            new UnauthorizedFailure($"Requires role '{role}'."));
+            MissingPermission($"Requires role '{role}'.", role));
     }
 
     /// <summary>The scope a request needs when it does not declare one, computed once per behavior instance.</summary>
@@ -84,7 +85,14 @@ internal static class AuthorizationChecks
 
         return new Denied(
             new AuthorizationDenial(request!, AuthorizationDenialReason.MissingScope, principal.Id, scope),
-            new UnauthorizedFailure($"Requires scope '{scope}'."));
+            MissingPermission($"Requires scope '{scope}'.", scope));
+    }
+
+    // The mark lets the MCP policy show the failure instead of hiding it like a denied resource.
+    private static UnauthorizedFailure MissingPermission(string message, string permission)
+    {
+        return new UnauthorizedFailure(message,
+            new Dictionary<string, object?> { [FailureMetadataKeys.MissingPermission] = permission });
     }
 
     public static async ValueTask<Denied?> RequestAsync<TRequest>(TRequest request,

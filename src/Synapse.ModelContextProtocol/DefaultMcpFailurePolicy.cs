@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.Protocol;
 using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.ModelContextProtocol;
 
@@ -15,7 +16,9 @@ namespace UnambitiousFx.Synapse.ModelContextProtocol;
 ///         <item>
 ///             With <see cref="SynapseMcpOptions.HideExistence" /> on, a <see cref="NotFoundFailure" /> or an
 ///             <see cref="UnauthorizedFailure" />, alone or inside an <see cref="AggregateFailure" />, gives
-///             <see cref="FailureCodes.NotFound" /> with <see cref="HiddenMessage" />.
+///             <see cref="FailureCodes.NotFound" /> with <see cref="HiddenMessage" />. An
+///             <see cref="UnauthorizedFailure" /> marked with <see cref="FailureMetadataKeys.MissingPermission" /> is
+///             not hidden: it is about the caller, not about an item.
 ///         </item>
 ///         <item>
 ///             An <see cref="ExceptionalFailure" />, alone or at any depth inside an <see cref="AggregateFailure" />,
@@ -67,8 +70,7 @@ public sealed class DefaultMcpFailurePolicy : IMcpFailurePolicy
     {
         ArgumentNullException.ThrowIfNull(failure);
 
-        if (_hideExistence &&
-            Contains(failure, static f => f is NotFoundFailure or UnauthorizedFailure))
+        if (_hideExistence && Contains(failure, RevealsExistence))
         {
             return Error(FailureCodes.NotFound, HiddenMessage);
         }
@@ -86,6 +88,14 @@ public sealed class DefaultMcpFailurePolicy : IMcpFailurePolicy
         }
 
         return Error(failure.Code, failure.Message);
+    }
+
+    // Hidden unless the mark says otherwise: an unauthorized failure of unknown origin may be about the item.
+    private static bool RevealsExistence(Failure failure)
+    {
+        return failure is NotFoundFailure ||
+               (failure is UnauthorizedFailure &&
+                !failure.Metadata.ContainsKey(FailureMetadataKeys.MissingPermission));
     }
 
     private static List<ValidationError> ValidationErrors(Failure failure)

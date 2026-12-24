@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using ModelContextProtocol;
 using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Abstractions;
 
 namespace UnambitiousFx.Synapse.ModelContextProtocol;
 
@@ -33,6 +34,10 @@ public sealed class SynapseMcpOptions
     ///     <para>
     ///         The original message is dropped too, because a not-found message often names the item it looked
     ///         for. An <see cref="AggregateFailure" /> holding either failure is hidden the same way.
+    ///     </para>
+    ///     <para>
+    ///         A missing role or scope (<see cref="FailureMetadataKeys.MissingPermission" />) is not hidden: it says
+    ///         nothing about an item.
     ///     </para>
     ///     <para>
     ///         Turn it off only when every caller may know which items exist, for example an internal tool used by

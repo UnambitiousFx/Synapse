@@ -291,6 +291,8 @@ services.AddSynapseAuthorization(o => o.DenialFailure = denial => denial.Reason 
 });
 ```
 
+If you expose MCP tools, also put `FailureMetadataKeys.MissingPermission` in the metadata of your `MissingRole` and `MissingScope` failures, as the default ones do. Without it, the assistant gets the same `NOT_FOUND` answer as for a denied resource (see [Existence hiding](./model-context-protocol#existence-hiding)).
+
 It receives the same `AuthorizationDenial` as the recorders, for requests and streams alike, and runs only when a request is denied. The recorders are still called.
 
 The failure keeps its type, since transports map it to `401` / `403` / `404` and the MCP invoker hides existence behind it. Return an `UnauthenticatedFailure` for `Unauthenticated`, a `NotFoundFailure` for `ResourceHidden` and an `UnauthorizedFailure` for every other reason. Any other type throws `InvalidOperationException`, so a denial cannot become a `404` or a `422` by mistake: only the resource policy decides to hide a resource (see [Hiding a resource the caller cannot see](#hiding-a-resource-the-caller-cannot-see)).
