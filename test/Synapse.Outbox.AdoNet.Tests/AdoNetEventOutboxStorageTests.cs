@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
 using UnambitiousFx.Synapse.Outbox.AdoNet.Tests.Support;
@@ -402,6 +404,214 @@ public abstract class AdoNetEventOutboxStorageTests
         // Assert (Then)
         Assert.Equal(["from-the-database"], received);
         Assert.Equal(0, await storage.GetPendingCountAsync(Token));
+    }
+
+    /// <summary>Whether to claim, the column to corrupt and its value, and what the recorded reason must name.</summary>
+    public static TheoryData<bool, string, string, string> UnreadableRows()
+    {
+        var data = new TheoryData<bool, string, string, string>();
+        foreach (var claim in new[] { true, false })
+        {
+            data.Add(claim, "event_type", "Gone.OrderShipped, Gone.Assembly", "Gone.OrderShipped");
+            data.Add(claim, "event_type", "System.String, System.Private.CoreLib", "does not implement IEvent");
+            data.Add(claim, "payload", "{not json", "payload");
+            data.Add(claim, "payload", "null", "payload");
+            data.Add(claim, "headers", "[]", "headers");
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableRows))]
+    public async Task ReadingABatch_WithAnUnreadableRow_ReturnsTheOthersAndDeadLettersItWithItsReason(bool claim,
+        string column,
+        string value,
+        string expectedReason)
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        foreach (var name in new[] { "first", "unreadable", "last" })
+        {
+            await storage.AddAsync(new OutboxTestEvent(name), NoHeaders, Token);
+            await Task.Delay(5, Token);
+        }
+
+        var id = (await storage.GetPendingEventsAsync(Token))[1].Id;
+        await database.ExecuteAsync(
+            $"UPDATE {database.QualifiedTable} SET {column} = '{value}' WHERE id = '{id}'", Token);
+
+        // Act (When)
+        var entries = claim
+            ? await storage.ClaimPendingEventsAsync(null, Lease, Token)
+            : await storage.GetPendingEventsAsync(Token);
+
+        // Assert (Then)
+        Assert.Equal(["first", "last"], entries.Select(e => Assert.IsType<OutboxTestEvent>(e.Event).Name));
+        Assert.Equal(1, await storage.GetDeadLetterCountAsync(Token));
+        Assert.Equal(2, await storage.GetPendingCountAsync(Token));
+        Assert.Equal(1, await storage.GetAttemptCountAsync(id, Token));
+        Assert.Contains(expectedReason, await ReadColumnAsync(database, "last_error", id) as string);
+        Assert.Equal(DBNull.Value, await ReadColumnAsync(database, "claim_token", id));
+    }
+
+    [Fact]
+    public async Task GetDeadLetterEventsAsync_WithAnUnreadableRow_ReturnsTheReadableOnesAndCountsBoth()
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new OutboxTestEvent("readable"), NoHeaders, Token);
+        var readable = Assert.Single(await storage.ClaimPendingEventsAsync(null, Lease, Token));
+        await storage.MarkAsFailedAsync(readable.Id, "exhausted", deadLetter: true, cancellationToken: Token);
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        await storage.ClaimPendingEventsAsync(null, Lease, Token);
+
+        // Act (When)
+        var deadLetters = await storage.GetDeadLetterEventsAsync(Token);
+
+        // Assert (Then) — the count still reveals the row left out of the list
+        Assert.Equal(readable.Id, Assert.Single(deadLetters).Id);
+        Assert.Equal(2, await storage.GetDeadLetterCountAsync(Token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReadingABatch_WhenAnotherProcessClaimsTheUnreadableRowMeanwhile_LeavesItAlone(bool claim)
+    {
+        // Arrange (Given) — the lease of zero lets the other process take the row over
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        var otherToken = Guid.NewGuid();
+        var until = DateTimeOffset.UtcNow.Add(Lease).ToString("yyyy-MM-ddTHH:mm:sszzz");
+        UnreadableTestEvent.OnDeserializing = () => Execute(database,
+            $"UPDATE {database.QualifiedTable} SET claim_token = '{otherToken}', claimed_until = '{until}'");
+
+        // Act (When)
+        var entries = claim
+            ? await storage.ClaimPendingEventsAsync(null, TimeSpan.Zero, Token)
+            : await storage.GetPendingEventsAsync(Token);
+
+        // Assert (Then)
+        Assert.Empty(entries);
+        Assert.Equal(0, await storage.GetDeadLetterCountAsync(Token));
+        Assert.Equal(otherToken, await database.ScalarAsync($"SELECT claim_token FROM {database.QualifiedTable}",
+            Token));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReadingABatch_WhenTheUnreadableRowIsCompletedMeanwhile_LeavesItProcessed(bool claim)
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        UnreadableTestEvent.OnDeserializing = () => Execute(database,
+            $"UPDATE {database.QualifiedTable} SET processed = {database.Options.Dialect.True}");
+
+        // Act (When)
+        _ = claim
+            ? await storage.ClaimPendingEventsAsync(null, Lease, Token)
+            : await storage.GetPendingEventsAsync(Token);
+
+        // Assert (Then)
+        Assert.Equal(0, await storage.GetDeadLetterCountAsync(Token));
+        Assert.Equal(0, await storage.GetPendingCountAsync(Token));
+    }
+
+    [Fact]
+    public async Task ClaimPendingEventsAsync_CanceledWhileReading_PropagatesAndDeadLettersNothing()
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        UnreadableTestEvent.OnDeserializing = cancellation.Cancel;
+
+        // Act (When)
+        var act = async () => await storage.ClaimPendingEventsAsync(null, Lease, cancellation.Token);
+
+        // Assert (Then)
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(act);
+        Assert.Equal(0, await storage.GetDeadLetterCountAsync(Token));
+    }
+
+    [Fact]
+    public async Task ClaimPendingEventsAsync_WhenTheDatabaseFailsWhileDeadLettering_PropagatesTheError()
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        UnreadableTestEvent.OnDeserializing = () => Execute(database, $"DROP TABLE {database.QualifiedTable}");
+
+        // Act (When)
+        var act = async () => await storage.ClaimPendingEventsAsync(null, Lease, Token);
+
+        // Assert (Then)
+        await Assert.ThrowsAnyAsync<DbException>(act);
+        // The database drops its table when disposed, so it needs one again.
+        await database.ExecuteAsync(database.Options.GetCreateTableScript(), Token);
+    }
+
+    [Fact]
+    public async Task ClaimPendingEventsAsync_WithALogger_LogsTheUnreadableRow()
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var logger = new RecordingLogger();
+        var storage = new AdoNetEventOutboxStorage(database.DataSource, new AdoNetOutboxTransaction(),
+            database.Options, logger);
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+
+        // Act (When)
+        await storage.ClaimPendingEventsAsync(null, Lease, Token);
+        await storage.GetDeadLetterEventsAsync(Token);
+
+        // Assert (Then)
+        Assert.Equal([LogLevel.Error, LogLevel.Warning], logger.Entries.Select(e => e.Level));
+        Assert.Contains("cannot be read back", logger.Entries[0].Message);
+    }
+
+    private static Task<object?> ReadColumnAsync(TestDatabase database, string column, Guid id)
+    {
+        return database.ScalarAsync($"SELECT {column} FROM {database.QualifiedTable} WHERE id = '{id}'", Token);
+    }
+
+    private static void Execute(TestDatabase database, string sql)
+    {
+        // Deserialization is synchronous, so its hook has to block; Task.Run keeps it off the test's own context.
+        Task.Run(() => database.ExecuteAsync(sql, CancellationToken.None)).GetAwaiter().GetResult();
+    }
+
+    private sealed class RecordingLogger : ILogger<AdoNetEventOutboxStorage>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull
+        {
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel)
+        {
+            return true;
+        }
+
+        public void Log<TState>(LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((logLevel, formatter(state, exception)));
+        }
     }
 
     private sealed class RecordingHandler(ConcurrentQueue<string> received) : IEventHandler<OutboxTestEvent>

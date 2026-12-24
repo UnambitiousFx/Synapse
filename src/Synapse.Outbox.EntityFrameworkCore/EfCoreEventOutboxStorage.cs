@@ -1,6 +1,8 @@
 using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
 
@@ -31,6 +33,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     where TContext : DbContext
 {
     private readonly TContext _context;
+    private readonly ILogger _logger;
 
     // Maps an event instance (by reference) to every outbox row this storage instance created for it.
     // A list rather than a single id because the same event reference can legitimately be added more
@@ -45,8 +48,20 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// </summary>
     /// <param name="context">The EF Core context that owns the outbox table.</param>
     public EfCoreEventOutboxStorage(TContext context)
+        : this(context, NullLogger<EfCoreEventOutboxStorage<TContext>>.Instance)
+    {
+    }
+
+    /// <summary>
+    ///     Initializes the storage with the <see cref="DbContext" /> whose transaction outbox writes
+    ///     enlist in, and a logger that reports the rows it cannot read.
+    /// </summary>
+    /// <param name="context">The EF Core context that owns the outbox table.</param>
+    /// <param name="logger">Logs the rows that cannot be read.</param>
+    public EfCoreEventOutboxStorage(TContext context, ILogger<EfCoreEventOutboxStorage<TContext>> logger)
     {
         _context = context;
+        _logger = logger;
     }
 
     /// <inheritdoc />
@@ -88,14 +103,11 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// <inheritdoc />
     /// <remarks>
     ///     <para>
-    ///         Each returned entry's event is rehydrated from its stored assembly-qualified type name via
-    ///         <see cref="Type.GetType(string, bool)" />. If an event type was renamed, moved to another
-    ///         assembly or deleted after rows referencing it were written, that resolution throws and this
-    ///         call fails as a whole — blocking dispatch of <em>every</em> pending entry, not only the
-    ///         offending one. There is no in-library recovery: an operator has to fix the stored
-    ///         <c>EventType</c> value (or delete the row) by hand. Keep a type-forwarding shim, or migrate
-    ///         the stored type names, before renaming or removing an event type that may still have pending
-    ///         outbox rows.
+    ///         Each entry's event is rehydrated from its stored assembly-qualified type name. A row that cannot be
+    ///         read (its type was renamed, moved or deleted, is not an <see cref="IEvent" />, or its payload or
+    ///         headers do not deserialize) is moved to the dead-letter queue with the reason and logged as an error;
+    ///         the other entries are returned. Such a row is not retried, so an instance that does not know an event
+    ///         type yet, during a rolling deployment, dead-letters it until an operator requeues it.
     ///     </para>
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetPendingEventsAsync(
@@ -111,7 +123,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .ThenBy(e => e.Id)
             .ToListAsync(cancellationToken);
 
-        return rows.Select(ToOutboxEntry).ToList();
+        return await ReadOrDeadLetterAsync(rows, Claimable(now), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -126,9 +138,11 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     ///     </para>
     ///     <para>
     ///         Unlike <c>FOR UPDATE SKIP LOCKED</c>, contending processes can pick overlapping candidates and so
-    ///         claim smaller batches under heavy contention, but no entry is ever handed to two of them. Rows carry
-    ///         the same hazard as <see cref="GetPendingEventsAsync" /> when their stored event type no longer
-    ///         resolves.
+    ///         claim smaller batches under heavy contention, but no entry is ever handed to two of them.
+    ///     </para>
+    ///     <para>
+    ///         A row that cannot be read is dead-lettered as in <see cref="GetPendingEventsAsync" />, unless this
+    ///         call's claim on it has been lost in the meantime.
     ///     </para>
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> ClaimPendingEventsAsync(int? maxCount,
@@ -169,7 +183,10 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .ThenBy(e => e.Id)
             .ToListAsync(cancellationToken);
 
-        return rows.Select(ToOutboxEntry).ToList();
+        return await ReadOrDeadLetterAsync(rows,
+            _context.Set<OutboxEntity>()
+                .Where(e => !e.Processed && !e.DeadLetter && !e.Discarded && e.ClaimToken == token),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -249,10 +266,9 @@ public sealed class EfCoreEventOutboxStorage<TContext>
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Rehydrates each entry's event from its stored assembly-qualified type name, so it carries the
-    ///     same hazard as <see cref="GetPendingEventsAsync" />: a single row naming a type that no longer
-    ///     resolves makes this call throw and hides the whole dead-letter queue until an operator fixes or
-    ///     deletes that row.
+    ///     Returns the entries that can be read. A row dead-lettered because it cannot be rehydrated has no event to
+    ///     return, so it is left out and logged as a warning. It still counts in
+    ///     <see cref="GetDeadLetterCountAsync" />, and its reason stays in <see cref="OutboxEntity.LastError" />.
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetDeadLetterEventsAsync(
         CancellationToken cancellationToken = default)
@@ -261,7 +277,22 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .AsNoTracking()
             .Where(e => e.DeadLetter)
             .ToListAsync(cancellationToken);
-        return rows.Select(ToOutboxEntry).ToList();
+
+        var entries = new List<OutboxEntry>(rows.Count);
+        foreach (var row in rows)
+        {
+            if (TryReadEntry(row, out var reason) is { } entry)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            _logger.LogWarning(
+                "Outbox item {OutboxItemId} is dead-lettered but left out of the list because it cannot be read: " +
+                "{Reason}", row.Id, reason);
+        }
+
+        return entries;
     }
 
     /// <inheritdoc />
@@ -377,34 +408,106 @@ public sealed class EfCoreEventOutboxStorage<TContext>
         }
     }
 
-    private static OutboxEntry ToOutboxEntry(OutboxEntity entity)
+    /// <summary>
+    ///     Rehydrates the rows, moving the ones that cannot be read to the dead-letter queue.
+    /// </summary>
+    /// <param name="rows">The rows of the batch.</param>
+    /// <param name="stillOurs">
+    ///     The rows this call may still write to, so one that another process has claimed or completed since it was
+    ///     read is left alone.
+    /// </param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async ValueTask<IReadOnlyList<OutboxEntry>> ReadOrDeadLetterAsync(List<OutboxEntity> rows,
+        IQueryable<OutboxEntity> stillOurs,
+        CancellationToken cancellationToken)
     {
-        var type = Type.GetType(entity.EventType, throwOnError: true)!;
-        if (!typeof(IEvent).IsAssignableFrom(type))
+        DateTimeOffset? noDate = null;
+        Guid? noToken = null;
+        var entries = new List<OutboxEntry>(rows.Count);
+        foreach (var row in rows)
         {
-            throw new InvalidOperationException(
-                $"Outbox item '{entity.Id}' names event type '{type.AssemblyQualifiedName}', which does " +
-                $"not implement {nameof(IEvent)}. The stored row is corrupt or was written by a " +
-                "different schema version; fix or remove it before processing the outbox.");
-        }
-
-        var @event = (IEvent)JsonSerializer.Deserialize(entity.Payload, type)!;
-
-        // System.Text.Json does not preserve a dictionary's IEqualityComparer across a
-        // serialize/deserialize round trip, so the deserialized dictionary always comes back with the
-        // default (ordinal, case-sensitive) comparer. Headers are HTTP-header-like (traceparent,
-        // baggage) and looked up case-insensitively everywhere else in this codebase (OutboxEntry's own
-        // default, InMemoryEventOutboxStorage), so copy into a case-insensitive dictionary here too.
-        var deserializedHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(entity.Headers);
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (deserializedHeaders is not null)
-        {
-            foreach (var (key, value) in deserializedHeaders)
+            if (TryReadEntry(row, out var reason) is { } entry)
             {
-                headers[key] = value;
+                entries.Add(entry);
+                continue;
+            }
+
+            var id = row.Id;
+            // Not SaveChangesAsync: the context belongs to the application, whose unsaved changes must stay unsaved.
+            var updated = await stillOurs
+                .Where(e => e.Id == id)
+                .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(e => e.DeadLetter, true)
+                        .SetProperty(e => e.LastError, reason)
+                        .SetProperty(e => e.Attempts, e => e.Attempts + 1)
+                        .SetProperty(e => e.NextAttemptAt, noDate)
+                        .SetProperty(e => e.ClaimedUntil, noDate)
+                        .SetProperty(e => e.ClaimToken, noToken),
+                    cancellationToken);
+            if (updated > 0)
+            {
+                // The context still tracks the row when it is also the one that stored it, and would keep answering
+                // with the values from before the update.
+                if (_context.Set<OutboxEntity>().Local.FindEntry(id) is { State: EntityState.Unchanged } stale)
+                {
+                    stale.State = EntityState.Detached;
+                }
+
+                _logger.LogError(
+                    "Outbox item {OutboxItemId} cannot be read and was moved to the dead-letter queue: {Reason}",
+                    id, reason);
             }
         }
 
-        return new OutboxEntry(entity.Id, @event, headers);
+        return entries;
+    }
+
+    /// <summary>
+    ///     Rehydrates a stored row, or returns <see langword="null" /> and why when its content cannot be read.
+    /// </summary>
+    /// <remarks>
+    ///     Works only on values already fetched, so nothing caught here can be a database error. The exceptions are
+    ///     not listed one by one because the event's own constructor or converter can throw anything.
+    /// </remarks>
+    private static OutboxEntry? TryReadEntry(OutboxEntity entity, out string reason)
+    {
+        reason = $"Event type '{entity.EventType}' could not be resolved";
+        try
+        {
+            var type = Type.GetType(entity.EventType, throwOnError: true)!;
+            if (!typeof(IEvent).IsAssignableFrom(type))
+            {
+                reason = $"Event type '{entity.EventType}' does not implement {nameof(IEvent)}";
+                return null;
+            }
+
+            reason = $"The payload could not be deserialized as '{type.FullName}'";
+            if (JsonSerializer.Deserialize(entity.Payload, type) is not IEvent @event)
+            {
+                reason += ": it is a JSON null";
+                return null;
+            }
+
+            reason = "The headers could not be deserialized";
+            var deserializedHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(entity.Headers);
+
+            // System.Text.Json does not round-trip a dictionary's comparer; headers are looked up
+            // case-insensitively everywhere else, so rebuild them that way.
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (deserializedHeaders is not null)
+            {
+                foreach (var (key, value) in deserializedHeaders)
+                {
+                    headers[key] = value;
+                }
+            }
+
+            return new OutboxEntry(entity.Id, @event, headers);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            reason += $": {ex.Message}";
+            return null;
+        }
     }
 }

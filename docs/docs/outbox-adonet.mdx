@@ -114,11 +114,44 @@ one.
 
 ## Limitations
 
-Rows store their event's assembly-qualified CLR type name, which is resolved again with
-`Type.GetType(..., throwOnError: true)` when entries are read. If you rename, move or delete an event
-type while rows referencing it are still pending, reading fails for the whole batch until an operator
-fixes the stored `event_type` or deletes the row. Keep a type-forwarding shim, or update the stored
-names, before renaming or removing an event type that may still have outbox rows.
+Outbox rows store their event's assembly-qualified CLR type name and resolve it again when they are read. If you
+rename, move or delete an event type while rows referencing it are still pending, those rows can no longer be
+dispatched. Keep a type-forwarding shim, or update the stored names, before renaming or removing an event type that
+may still have outbox rows.
+
+### Rows that cannot be read
+
+A row is unreadable when its type no longer resolves or is not an `IEvent`, or when its payload or headers do not
+deserialize. It does not hold back the others: the rest of the batch is dispatched as usual, and the unreadable row
+goes straight to the dead-letter queue, without retries. A database error or a cancellation still fails the whole
+call.
+
+To find these rows:
+
+- the reason is stored in `last_error` and logged as an error when the row is dead-lettered;
+- `GetDeadLetterCountAsync`, and so the [health check](./observability#outbox-health-check), counts them;
+- `GetDeadLetterEventsAsync` leaves them out, because there is no event to return, and logs a warning for each one;
+- the `mediator.outbox.events.dead_lettered` metric does not count them.
+
+:::caution Rolling deployments
+
+While old and new instances run side by side, an old instance can pick up an event type that only the new version
+knows. It cannot read the row, so it dead-letters it. Deploy the event type everywhere before you start emitting it,
+or requeue those rows once every instance is up to date.
+
+:::
+
+### Requeue a row
+
+Fix the cause first: deploy the missing type, or correct `event_type` or the payload. Then put the row back in the
+queue with its attempts reset:
+
+```sql
+-- PostgreSQL; on SQL Server, write 0 and 1 instead of false and true
+UPDATE outbox.outbox_events
+SET dead_letter = false, attempts = 0, last_error = NULL
+WHERE id = '...' AND dead_letter = true;
+```
 
 ## See also
 

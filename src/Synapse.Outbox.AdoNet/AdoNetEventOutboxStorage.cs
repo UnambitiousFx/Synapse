@@ -1,6 +1,8 @@
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
 
@@ -27,6 +29,7 @@ namespace UnambitiousFx.Synapse.Outbox.AdoNet;
 public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardableOutboxStorage, IClaimableOutboxStorage
 {
     private readonly DbDataSource _dataSource;
+    private readonly ILogger _logger;
     private readonly OutboxStatements _sql;
 
     // Maps an event instance (by reference) to every row this storage instance created for it, so DiscardAsync
@@ -43,10 +46,26 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
     public AdoNetEventOutboxStorage(DbDataSource dataSource,
         AdoNetOutboxTransaction transaction,
         AdoNetOutboxOptions options)
+        : this(dataSource, transaction, options, NullLogger<AdoNetEventOutboxStorage>.Instance)
+    {
+    }
+
+    /// <summary>
+    ///     Initializes the storage with a logger that reports the rows it cannot read.
+    /// </summary>
+    /// <param name="dataSource">Opens the connections the storage uses outside the caller's transaction.</param>
+    /// <param name="transaction">The scope's transaction, which <see cref="AddAsync{TEvent}" /> enlists in when set.</param>
+    /// <param name="options">The dialect and the location of the outbox table.</param>
+    /// <param name="logger">Logs the rows that cannot be read.</param>
+    public AdoNetEventOutboxStorage(DbDataSource dataSource,
+        AdoNetOutboxTransaction transaction,
+        AdoNetOutboxOptions options,
+        ILogger<AdoNetEventOutboxStorage> logger)
     {
         _dataSource = dataSource;
         _transaction = transaction;
         _sql = new OutboxStatements(options);
+        _logger = logger;
     }
 
     /// <inheritdoc />
@@ -112,41 +131,49 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Each entry's event is rehydrated from its stored assembly-qualified type name. If an event type was
-    ///     renamed, moved or deleted while rows referencing it are pending, this call throws, blocking every pending
-    ///     entry until an operator fixes or deletes the row.
+    ///     Each entry's event is rehydrated from its stored assembly-qualified type name. A row that cannot be
+    ///     read (its type was renamed, moved or deleted, is not an <see cref="IEvent" />, or its payload or
+    ///     headers do not deserialize) is moved to the dead-letter queue with the reason and logged as an error;
+    ///     the other entries are returned. Such a row is not retried, so an instance that does not know an event
+    ///     type yet, during a rolling deployment, dead-letters it until an operator requeues it.
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetPendingEventsAsync(
         CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, _sql.SelectClaimable);
-        AddParameter(command, "now", DateTimeOffset.UtcNow, DbType.DateTimeOffset);
-        return await ReadEntriesAsync(command, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        AddParameter(command, "now", now, DbType.DateTimeOffset);
+        return await ReadOrDeadLetterAsync(command, _sql.DeadLetterClaimable,
+            update => AddParameter(update, "now", now, DbType.DateTimeOffset), cancellationToken);
     }
 
     /// <inheritdoc />
     /// <remarks>
     ///     A single statement locks the candidate rows, skipping rows another claimer has locked
     ///     (<c>FOR UPDATE SKIP LOCKED</c> on PostgreSQL, <c>UPDLOCK, READPAST</c> on SQL Server), stamps the lease on
-    ///     them and returns them. Concurrent claimers therefore split the backlog rather than contend for it.
+    ///     them and returns them. Concurrent claimers therefore split the backlog rather than contend for it. A row
+    ///     that cannot be read is dead-lettered as in <see cref="GetPendingEventsAsync" />, unless this call's claim
+    ///     on it has been lost in the meantime.
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> ClaimPendingEventsAsync(int? maxCount,
         TimeSpan leaseDuration,
         CancellationToken cancellationToken = default)
     {
         var now = DateTimeOffset.UtcNow;
+        var token = Guid.NewGuid();
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, maxCount.HasValue ? _sql.ClaimLimited : _sql.Claim);
         AddParameter(command, "now", now, DbType.DateTimeOffset);
         AddParameter(command, "claimed_until", now + leaseDuration, DbType.DateTimeOffset);
-        AddParameter(command, "claim_token", Guid.NewGuid(), DbType.Guid);
+        AddParameter(command, "claim_token", token, DbType.Guid);
         if (maxCount.HasValue)
         {
             AddParameter(command, "max_count", maxCount.Value, DbType.Int32);
         }
 
-        return await ReadEntriesAsync(command, cancellationToken);
+        return await ReadOrDeadLetterAsync(command, _sql.DeadLetterClaimed,
+            update => AddParameter(update, "claim_token", token, DbType.Guid), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -191,15 +218,31 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Carries the same hazard as <see cref="GetPendingEventsAsync" /> when a stored event type no longer
-    ///     resolves.
+    ///     Returns the entries that can be read. A row dead-lettered because it cannot be rehydrated has no event to
+    ///     return, so it is left out and logged as a warning. It still counts in
+    ///     <see cref="GetDeadLetterCountAsync" />, and its reason stays in its <c>last_error</c> column.
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetDeadLetterEventsAsync(
         CancellationToken cancellationToken = default)
     {
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, _sql.SelectDeadLetter);
-        return await ReadEntriesAsync(command, cancellationToken);
+
+        var entries = new List<OutboxEntry>();
+        foreach (var row in await ReadRowsAsync(command, cancellationToken))
+        {
+            if (TryReadEntry(row, out var reason) is { } entry)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            _logger.LogWarning(
+                "Outbox item {OutboxItemId} is dead-lettered but left out of the list because it cannot be read: " +
+                "{Reason}", row.Id, reason);
+        }
+
+        return entries;
     }
 
     /// <inheritdoc />
@@ -359,17 +402,55 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         command.Parameters.Add(parameter);
     }
 
-    private static async ValueTask<IReadOnlyList<OutboxEntry>> ReadEntriesAsync(DbCommand command,
+    /// <summary>
+    ///     Runs the statement and rehydrates its rows, moving the ones that cannot be read to the dead-letter queue.
+    /// </summary>
+    /// <param name="command">The statement that returns the batch.</param>
+    /// <param name="deadLetterSql">
+    ///     Dead-letters one row, provided no other process has claimed or completed it since it was read.
+    /// </param>
+    /// <param name="addGuardParameter">Adds the parameter that condition compares with.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    private async ValueTask<IReadOnlyList<OutboxEntry>> ReadOrDeadLetterAsync(DbCommand command,
+        string deadLetterSql,
+        Action<DbCommand> addGuardParameter,
         CancellationToken cancellationToken)
     {
-        var rows = new List<(OutboxEntry Entry, DateTimeOffset CreatedAt)>();
+        var entries = new List<OutboxEntry>();
+        foreach (var row in await ReadRowsAsync(command, cancellationToken))
+        {
+            if (TryReadEntry(row, out var reason) is { } entry)
+            {
+                entries.Add(entry);
+                continue;
+            }
+
+            var id = row.Id;
+            await using var update = CreateCommand(command.Connection!, deadLetterSql);
+            AddParameter(update, "id", id, DbType.Guid);
+            AddParameter(update, "last_error", reason, DbType.String);
+            addGuardParameter(update);
+            if (await update.ExecuteNonQueryAsync(cancellationToken) > 0)
+            {
+                _logger.LogError(
+                    "Outbox item {OutboxItemId} cannot be read and was moved to the dead-letter queue: {Reason}",
+                    id, reason);
+            }
+        }
+
+        return entries;
+    }
+
+    private static async ValueTask<List<StoredRow>> ReadRowsAsync(DbCommand command,
+        CancellationToken cancellationToken)
+    {
+        var rows = new List<StoredRow>();
         await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
             while (await reader.ReadAsync(cancellationToken))
             {
-                var id = reader.GetGuid(0);
-                var entry = ToOutboxEntry(id, reader.GetString(1), reader.GetString(2), reader.GetString(3));
-                rows.Add((entry, reader.GetFieldValue<DateTimeOffset>(4)));
+                rows.Add(new StoredRow(reader.GetGuid(0), reader.GetString(1), reader.GetString(2),
+                    reader.GetString(3), reader.GetFieldValue<DateTimeOffset>(4)));
             }
         }
 
@@ -377,36 +458,64 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         rows.Sort((left, right) =>
         {
             var byCreatedAt = left.CreatedAt.CompareTo(right.CreatedAt);
-            return byCreatedAt != 0 ? byCreatedAt : left.Entry.Id.CompareTo(right.Entry.Id);
+            return byCreatedAt != 0 ? byCreatedAt : left.Id.CompareTo(right.Id);
         });
-        return rows.Select(row => row.Entry).ToList();
+        return rows;
     }
 
-    private static OutboxEntry ToOutboxEntry(Guid id, string eventType, string payload, string storedHeaders)
+    /// <summary>
+    ///     Rehydrates a stored row, or returns <see langword="null" /> and why when its content cannot be read.
+    /// </summary>
+    /// <remarks>
+    ///     Works only on values already fetched, so nothing caught here can be a database error. The exceptions are
+    ///     not listed one by one because the event's own constructor or converter can throw anything.
+    /// </remarks>
+    private static OutboxEntry? TryReadEntry(StoredRow row, out string reason)
     {
-        var type = Type.GetType(eventType, throwOnError: true)!;
-        if (!typeof(IEvent).IsAssignableFrom(type))
+        reason = $"Event type '{row.EventType}' could not be resolved";
+        try
         {
-            throw new InvalidOperationException(
-                $"Outbox item '{id}' names event type '{type.AssemblyQualifiedName}', which does not implement " +
-                $"{nameof(IEvent)}. The stored row is corrupt or was written by a different schema version; fix " +
-                "or remove it before processing the outbox.");
-        }
-
-        var @event = (IEvent)JsonSerializer.Deserialize(payload, type)!;
-
-        // System.Text.Json does not round-trip a dictionary's comparer; headers are looked up case-insensitively
-        // everywhere else, so rebuild them that way.
-        var deserialized = JsonSerializer.Deserialize<Dictionary<string, string>>(storedHeaders);
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (deserialized is not null)
-        {
-            foreach (var (key, value) in deserialized)
+            var type = Type.GetType(row.EventType, throwOnError: true)!;
+            if (!typeof(IEvent).IsAssignableFrom(type))
             {
-                headers[key] = value;
+                reason = $"Event type '{row.EventType}' does not implement {nameof(IEvent)}";
+                return null;
             }
-        }
 
-        return new OutboxEntry(id, @event, headers);
+            reason = $"The payload could not be deserialized as '{type.FullName}'";
+            if (JsonSerializer.Deserialize(row.Payload, type) is not IEvent @event)
+            {
+                reason += ": it is a JSON null";
+                return null;
+            }
+
+            reason = "The headers could not be deserialized";
+            var deserializedHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(row.Headers);
+
+            // System.Text.Json does not round-trip a dictionary's comparer; headers are looked up
+            // case-insensitively everywhere else, so rebuild them that way.
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (deserializedHeaders is not null)
+            {
+                foreach (var (key, value) in deserializedHeaders)
+                {
+                    headers[key] = value;
+                }
+            }
+
+            return new OutboxEntry(row.Id, @event, headers);
+        }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        {
+            reason += $": {ex.Message}";
+            return null;
+        }
     }
+
+    private readonly record struct StoredRow(
+        Guid Id,
+        string EventType,
+        string Payload,
+        string Headers,
+        DateTimeOffset CreatedAt);
 }
