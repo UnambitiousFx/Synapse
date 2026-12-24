@@ -49,6 +49,10 @@ namespace UnambitiousFx.Synapse.Outbox.EntityFrameworkCore;
 ///         tracked as unchanged, so a later <c>SaveChangesAsync</c> in the enclosing scope does not see that they
 ///         are gone. Do not keep using them after a failure.
 ///     </para>
+///     <para>
+///         When a nested scope fails to roll back to its savepoint, the enclosing scopes refuse to commit: writes
+///         that were meant to be undone may still be in the transaction.
+///     </para>
 /// </remarks>
 public sealed class EfCoreTransactionManager : ITransactionManager
 {
@@ -57,6 +61,10 @@ public sealed class EfCoreTransactionManager : ITransactionManager
     private readonly ILogger _logger;
     private readonly EfCoreTransactionOptions _options;
     private readonly IServiceProvider _services;
+    private int _brokenDepth;
+
+    // The transaction a nested scope failed to roll back in, and that scope's depth.
+    private IDbContextTransaction? _brokenTransaction;
     private DbContext[]? _contexts;
     private int _depth;
 
@@ -204,6 +212,31 @@ public sealed class EfCoreTransactionManager : ITransactionManager
         }
     }
 
+    private void EnsureNotBroken(IDbContextTransaction transaction)
+    {
+        if (ReferenceEquals(_brokenTransaction, transaction))
+        {
+            throw new InvalidOperationException(
+                "The transaction cannot be committed: a nested scope failed to roll back to its savepoint, so " +
+                "writes that were meant to be undone may still be in it.");
+        }
+    }
+
+    private void MarkBroken(IDbContextTransaction transaction, int depth)
+    {
+        _brokenDepth = ReferenceEquals(_brokenTransaction, transaction) ? Math.Min(_brokenDepth, depth) : depth;
+        _brokenTransaction = transaction;
+    }
+
+    // Rolling back an enclosing scope undoes what the broken one left; rolling back a sibling does not.
+    private void MarkRolledBack(IDbContextTransaction transaction, int depth)
+    {
+        if (ReferenceEquals(_brokenTransaction, transaction) && depth < _brokenDepth)
+        {
+            _brokenTransaction = null;
+        }
+    }
+
     /// <summary>
     ///     Dispatches the pending outbox events once the outermost transaction has committed. Never throws: see the
     ///     class remarks.
@@ -254,6 +287,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             }
 
             manager.EnsureInnermost(depth);
+            manager.EnsureNotBroken(transaction);
             // Completed before the commit: if it throws, disposing the transaction below rolls it back, and a
             // second rollback from DisposeAsync would only fail on the disposed transaction.
             _completed = true;
@@ -320,6 +354,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             }
 
             manager.EnsureInnermost(depth);
+            manager.EnsureNotBroken(transaction);
             // Completed only once the release succeeded, so disposing after a failed release still rolls back.
             await transaction.ReleaseSavepointAsync(name, cancellationToken);
             _completed = true;
@@ -340,6 +375,12 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             {
                 // ROLLBACK TO leaves the savepoint defined; that is harmless and it disappears with the transaction.
                 await transaction.RollbackToSavepointAsync(name, CancellationToken.None);
+                manager.MarkRolledBack(transaction, depth);
+            }
+            catch
+            {
+                manager.MarkBroken(transaction, depth);
+                throw;
             }
             finally
             {

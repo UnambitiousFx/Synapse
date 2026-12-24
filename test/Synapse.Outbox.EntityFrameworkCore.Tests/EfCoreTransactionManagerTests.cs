@@ -1,6 +1,7 @@
 using JetBrains.Annotations;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using UnambitiousFx.Synapse.Outbox.EntityFrameworkCore.Tests.Support;
 
@@ -304,6 +305,68 @@ public sealed class EfCoreTransactionManagerTests
     }
 
     [Fact]
+    public async Task CommitAsync_WhenANestedRollbackFailed_ThrowsAndPersistsNothing()
+    {
+        // Arrange (Given)
+        await using var database = await TransactionTestDatabase.CreateAsync(Ct);
+        var interceptor = new FailingSavepointInterceptor();
+        await using var provider = BuildProvider(database, interceptor);
+        await using var scope = provider.CreateAsyncScope();
+        var (manager, business, _) = Resolve(scope);
+        Exception? commitFailure;
+
+        // Act (When) — the caller swallows the failed rollback, a sibling scope rolls back fine, then it commits
+        await using (var outer = await manager.BeginAsync(Ct))
+        {
+            await AddRecordAsync(business, "outer");
+            await FailToRollBackNestedScopeAsync(manager, business, interceptor);
+            await (await manager.BeginAsync(Ct)).DisposeAsync();
+            commitFailure = await Record.ExceptionAsync(async () => await outer.CommitAsync(Ct));
+        }
+
+        // Assert (Then)
+        var invalid = Assert.IsType<InvalidOperationException>(commitFailure);
+        Assert.Contains("failed to roll back", invalid.Message);
+        Assert.Empty(await database.CommittedRecordsAsync(Ct));
+    }
+
+    [Fact]
+    public async Task CommitAsync_WhenAnEnclosingScopeUndidTheFailedRollback_CommitsTheOuterScope()
+    {
+        // Arrange (Given)
+        await using var database = await TransactionTestDatabase.CreateAsync(Ct);
+        var interceptor = new FailingSavepointInterceptor();
+        await using var provider = BuildProvider(database, interceptor);
+        await using var scope = provider.CreateAsyncScope();
+        var (manager, business, _) = Resolve(scope);
+
+        // Act (When)
+        await using (var outer = await manager.BeginAsync(Ct))
+        {
+            await AddRecordAsync(business, "outer");
+            await using (await manager.BeginAsync(Ct))
+            {
+                await FailToRollBackNestedScopeAsync(manager, business, interceptor);
+            }
+
+            await outer.CommitAsync(Ct);
+        }
+
+        // Assert (Then)
+        Assert.Equal(["outer"], await database.CommittedRecordsAsync(Ct));
+    }
+
+    private static async Task FailToRollBackNestedScopeAsync(EfCoreTransactionManager manager,
+        BusinessDbContext business,
+        FailingSavepointInterceptor interceptor)
+    {
+        var nested = await manager.BeginAsync(Ct);
+        await AddRecordAsync(business, "should-be-undone");
+        interceptor.FailNextRollback = true;
+        Assert.NotNull(await Record.ExceptionAsync(async () => await nested.DisposeAsync()));
+    }
+
+    [Fact]
     public async Task CommitAsync_WhenTheSavepointReleaseThrows_DisposeStillRollsBackToTheSavepoint()
     {
         // Arrange (Given)
@@ -369,10 +432,11 @@ public sealed class EfCoreTransactionManagerTests
         Assert.IsType<ArgumentException>(exception);
     }
 
-    private static ServiceProvider BuildProvider(TransactionTestDatabase database)
+    private static ServiceProvider BuildProvider(TransactionTestDatabase database,
+        params IInterceptor[] businessInterceptors)
     {
         var services = new ServiceCollection();
-        database.AddContexts(services);
+        database.AddContexts(services, businessInterceptors);
         services.AddScoped<EfCoreTransactionManager>();
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }

@@ -1,5 +1,6 @@
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Functional.Failures;
@@ -91,6 +92,54 @@ public sealed class TransactionBehaviorTests
         Assert.IsType<InvalidOperationException>(exception);
         await scope.DidNotReceive().CommitAsync(Arg.Any<CancellationToken>());
         await scope.Received(1).DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HandleAsync_WhenTheRollbackFailsToo_RethrowsTheFirstExceptionAndLogsTheRollback(
+        bool commitThrows)
+    {
+        // Arrange (Given)
+        var (manager, scope) = SubstituteManager();
+        var cause = new InvalidOperationException("stock service is down");
+        var rollback = new IOException("rollback failed: connection lost");
+        scope.CommitAsync(Arg.Any<CancellationToken>()).Returns(ValueTask.FromException(cause));
+        scope.DisposeAsync().Returns(ValueTask.FromException(rollback));
+        var logger = Substitute.For<ILogger<TransactionBehavior<TransactionalCommand, Result>>>();
+        var behavior = new TransactionBehavior<TransactionalCommand, Result>(manager,
+            new TransactionBehaviorOptions(), logger);
+        var next = new RequestNext<TransactionalCommand, Result>(
+            (_, _) => commitThrows ? new ValueTask<Result>(Result.Success()) : throw cause, Result.Failure);
+
+        // Act (When)
+        var exception = await Record.ExceptionAsync(async () =>
+            await behavior.HandleAsync(new TransactionalCommand(), next, TestContext.Current.CancellationToken));
+
+        // Assert (Then)
+        Assert.Same(cause, exception);
+        var entry = Assert.Single(logger.ReceivedCalls());
+        Assert.Contains(LogLevel.Error, entry.GetArguments());
+        Assert.Contains(rollback, entry.GetArguments());
+    }
+
+    [Fact]
+    public async Task HandleAsync_WhenHandlerReturnsFailureAndTheRollbackFails_ThrowsTheRollbackException()
+    {
+        // Arrange (Given)
+        var (manager, scope) = SubstituteManager();
+        var rollback = new IOException("rollback failed: connection lost");
+        scope.DisposeAsync().Returns(ValueTask.FromException(rollback));
+        var behavior = new TransactionBehavior<TransactionalCommand, Result>(manager, new TransactionBehaviorOptions());
+        var next = new RequestNext<TransactionalCommand, Result>(
+            (_, _) => new ValueTask<Result>(Result.Failure(new Failure("envelope is closed"))), Result.Failure);
+
+        // Act (When)
+        var exception = await Record.ExceptionAsync(async () =>
+            await behavior.HandleAsync(new TransactionalCommand(), next, TestContext.Current.CancellationToken));
+
+        // Assert (Then)
+        Assert.Same(rollback, exception);
     }
 
     [Fact]
