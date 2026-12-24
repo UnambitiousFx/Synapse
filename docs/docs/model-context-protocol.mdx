@@ -32,6 +32,8 @@ It is the MCP counterpart of [`IHttpInvoker`](./aspnetcore).
 
 The package only depends on `ModelContextProtocol.Core`, so you pick the hosting package yourself: `ModelContextProtocol` for stdio, `ModelContextProtocol.AspNetCore` for HTTP.
 
+On .NET 8 and .NET 9, stay on version 2.4.x of these packages: 2.5.0 no longer targets those frameworks, and creating a tool fails there with a `MissingMethodException`.
+
 ## Setup
 
 ```csharp
