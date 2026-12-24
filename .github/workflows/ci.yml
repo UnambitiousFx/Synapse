@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "0 5 * * 1"
   workflow_dispatch:
 
 env:
@@ -18,7 +20,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS runners are often unavailable, so macOS only runs weekly or on demand and never blocks a PR or a release.
+        os: ${{ fromJSON(contains(fromJSON('["push", "pull_request"]'), github.event_name) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
       fail-fast: false
 
     steps:
