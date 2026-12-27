@@ -296,6 +296,20 @@ public sealed class StreamAuthorizationTests
         Assert.Equal(AuthorizationDenialReason.Unauthenticated, denial.Reason);
     }
 
+    [Fact]
+    public async Task InvokeStreamAsync_FailingRoleAndScope_ReportsTheRoleFirst()
+    {
+        // Arrange (Given) — authenticated, but with neither the role nor the query scope
+        await using var provider = BuildProvider(Principals.Authenticated());
+
+        // Act (When)
+        await CollectAsync(provider, new StreamAdminItems());
+
+        // Assert (Then)
+        var denial = Assert.Single(provider.GetRequiredService<StreamDenialLog>().Denials);
+        Assert.Equal(AuthorizationDenialReason.MissingRole, denial.Reason);
+    }
+
     private static async Task<List<Result<int>>> CollectAsync(ServiceProvider provider, IStreamRequest<int> request)
     {
         await using var scope = provider.CreateAsyncScope();

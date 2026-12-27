@@ -134,6 +134,23 @@ public sealed class ClaimsCurrentPrincipalTests
     }
 
     [Fact]
+    public void AddSynapseClaimsPrincipal_WithOptions_AppliesThemToThePrincipal()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        services.AddSynapseClaimsPrincipal(_ => User(new Claim("permissions", "items:read")),
+            o => o.ScopeClaimTypes = ["permissions"]);
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = provider.CreateScope();
+
+        // Act (When)
+        var principal = scope.ServiceProvider.GetRequiredService<ICurrentPrincipal>();
+
+        // Assert (Then)
+        Assert.True(principal.HasScope("items:read"));
+    }
+
+    [Fact]
     public void AddSynapseClaimsPrincipal_ResolvesPrincipalFromAccessorPerScope()
     {
         // Arrange (Given)

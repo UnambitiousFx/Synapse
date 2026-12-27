@@ -1,5 +1,6 @@
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using NSubstitute;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Functional.Failures;
@@ -364,6 +365,38 @@ public sealed class AuthorizationPipelineTests
         var policy = Assert.Single(services, d => d.ServiceType == typeof(IResourceAccessPolicy));
         Assert.Equal(typeof(DenyAllPolicy), policy.ImplementationType);
         Assert.Equal(ServiceLifetime.Scoped, policy.Lifetime);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void AddSynapseAuthorization_WithBlankCommandScope_Throws(string scope)
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+
+        // Act (When)
+        var exception = Assert.Throws<ArgumentException>(() =>
+            services.AddSynapseAuthorization(o => o.CommandScope = scope));
+
+        // Assert (Then)
+        Assert.Equal(nameof(SynapseAuthorizationOptions.CommandScope), exception.ParamName);
+    }
+
+    [Fact]
+    public void AddSynapseAuthorization_WhenCalledAgain_DoesNotReapplyTheFirstCallsPolicy()
+    {
+        // Arrange (Given) — the application replaces the policy between the two calls
+        var services = new ServiceCollection();
+        services.AddSynapseAuthorization(o => o.Policy<AllowAllPolicy>());
+        services.Replace(ServiceDescriptor.Scoped<IResourceAccessPolicy, DenyAllPolicy>());
+
+        // Act (When)
+        services.AddSynapseAuthorization();
+
+        // Assert (Then)
+        var policy = Assert.Single(services, d => d.ServiceType == typeof(IResourceAccessPolicy));
+        Assert.Equal(typeof(DenyAllPolicy), policy.ImplementationType);
     }
 
     [Fact]

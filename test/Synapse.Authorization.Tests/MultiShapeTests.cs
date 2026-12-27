@@ -20,6 +20,10 @@ public sealed class MultiShapeTests
 
     private sealed record CommandAndQuery : ICommand<string>, IQuery<string>;
 
+    private sealed record PlainRequest : IRequest<string>, IStreamRequest<int>;
+
+    private sealed record StreamCommand : ICommand, IStreamRequest<int>;
+
     [Fact]
     public async Task Invoke_RequestWithTypedAndStreamHandlers_RejectsAnonymousCallerOnBothPaths()
     {
@@ -102,6 +106,58 @@ public sealed class MultiShapeTests
             Assert.True(result.TryGetFailure(out var failure));
             Assert.IsType<UnauthorizedFailure>(failure);
         }
+    }
+
+    [Fact]
+    public async Task Invoke_RequestWithResponseThatIsNeitherCommandNorQuery_NeedsNoScope()
+    {
+        // Arrange (Given)
+        await using var provider = Build(Principals.Authenticated(), services => services.AddSynapse(cfg =>
+            cfg.RegisterRequestHandler<TypedHandler<PlainRequest>, PlainRequest, string>()));
+
+        // Act (When)
+        var result = await InvokeAsync(provider, new PlainRequest());
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task Invoke_PlainRequestThatAlsoStreams_NeedsTheQueryScopeOnBothPaths()
+    {
+        // Arrange (Given) — the typed shape alone needs no scope, the stream registered after it needs the query scope
+        await using var provider = Build(Principals.Authenticated(), services => services.AddSynapse(cfg =>
+        {
+            cfg.RegisterRequestHandler<TypedHandler<PlainRequest>, PlainRequest, string>();
+            cfg.RegisterStreamRequestHandler<StreamHandler<PlainRequest>, PlainRequest, int>();
+        }));
+
+        // Act (When)
+        var typed = await InvokeAsync(provider, new PlainRequest());
+        var stream = await CollectAsync(provider, new PlainRequest());
+
+        // Assert (Then)
+        Assert.True(typed.TryGetFailure(out var typedFailure));
+        Assert.Equal("Requires scope 'read'.", typedFailure.Message);
+        Assert.True(Assert.Single(stream).TryGetFailure(out var streamFailure));
+        Assert.Equal("Requires scope 'read'.", streamFailure.Message);
+    }
+
+    [Theory]
+    [InlineData("read", false)]
+    [InlineData("write", true)]
+    public async Task InvokeStream_RequestThatIsAlsoACommand_NeedsTheCommandScope(string scope, bool allowed)
+    {
+        // Arrange (Given)
+        await using var provider = Build(Principals.Authenticated(scopes: [scope]), services =>
+            services.AddSynapse(cfg =>
+                cfg.RegisterStreamRequestHandler<StreamHandler<StreamCommand>, StreamCommand, int>()));
+
+        // Act (When)
+        var stream = await CollectAsync(provider, new StreamCommand());
+
+        // Assert (Then)
+        Assert.Equal(allowed, Assert.Single(stream).IsSuccess);
     }
 
     [Fact]
