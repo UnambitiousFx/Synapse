@@ -109,6 +109,31 @@ public abstract class AdoNetEventOutboxStorageTests
         Assert.Single(rest);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public async Task ClaimPendingEventsAsync_OnAPooledConnectionLeftInSerializable_ClaimsTheEntry(int? maxCount)
+    {
+        // Arrange (Given) — the application name gives this test a pool of its own, so the claim gets the connection the
+        // transaction used. SQL Server keeps its isolation level.
+        await using var database = await TestDatabase.CreateAsync(Engine, Token,
+            $"Application Name=serializable-{Guid.NewGuid():N}");
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new OutboxTestEvent("claimed"), NoHeaders, Token);
+        await using (var connection = await database.DataSource.OpenConnectionAsync(Token))
+        await using (var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,
+                         Token))
+        {
+            await transaction.CommitAsync(Token);
+        }
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(maxCount, Lease, Token);
+
+        // Assert (Then)
+        Assert.Single(claimed);
+    }
+
     [Fact]
     public async Task ClaimPendingEventsAsync_AfterTheLeaseExpires_ClaimsTheEntryAgain()
     {
@@ -385,7 +410,7 @@ public abstract class AdoNetEventOutboxStorageTests
     public async Task DiscardAsync_WithAnEventStoredOutsideTheAmbientTransactionThatAborted_RemovesItFromPending()
     {
         // Arrange (Given) — the connection stays out of the scope, so the row survives its rollback
-        await using var database = await TestDatabase.CreateAsync(Engine, Token, enlist: false);
+        await using var database = await TestDatabase.CreateAsync(Engine, Token, "Enlist=false");
         var storage = database.CreateStorage();
         var @event = new OutboxTestEvent("not-enlisted");
         using (CreateScope())
@@ -403,8 +428,7 @@ public abstract class AdoNetEventOutboxStorageTests
         Assert.Equal(0, await storage.GetPendingCountAsync(Token));
     }
 
-    // Not the default Serializable: SQL Server keeps the isolation level on the pooled connection, and the claims of the
-    // tests that reuse it would fail.
+    // Not the default Serializable: SQL Server keeps the isolation level on the pooled connection, which other tests reuse.
     private static TransactionScope CreateScope()
     {
         return new TransactionScope(TransactionScopeOption.Required,
