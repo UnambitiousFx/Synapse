@@ -181,7 +181,7 @@ For a best-effort side effect that must wait for the commit (delete a file, clea
 ## Testing
 
 - Unit-test a handler by calling `HandleAsync` directly with substitutes for its dependencies; assert with `UnambitiousFx.Functional.xunit` (`result.ShouldBe().Success()`).
-- `IEmitter`/`IInvoker` dependencies: reference `UnambitiousFx.Synapse.Testing` and pass `new RecordingEmitter()` (`emitter.Emitted<TEvent>()`, `.Fails<TEvent>(failure)`) and `new StubInvoker().Returns<TRequest, TResponse>(value).Succeeds<TVoidRequest>().Fails<TRequest>(failure)`; a request without an answer throws. In a container: `services.ReplaceEmitterAndInvoker(emitter, invoker)`. Do not mock or hand-write these interfaces.
+- `IEmitter`/`IInvoker` dependencies: reference `UnambitiousFx.Synapse.Testing` and pass `new RecordingEmitter()` (`emitter.Emitted<TEvent>()`, `.Fails<TEvent>(failure)`) and `new StubInvoker().Returns<TRequest, TResponse>(value).Succeeds<TVoidRequest>().Fails<TRequest>(failure)`; a request without an answer throws. In a container: `services.ReplaceEmitterAndInvoker(emitter, invoker)`. For `IAfterCommit`, pass `new RecordingAfterCommit()` (`afterCommit.Actions`, `await afterCommit.RunAsync()`). Do not mock or hand-write these interfaces.
 - Configuration test: `var report = provider.ValidateSynapse(); Assert.True(report.IsValid, report.ToString());`
 - `IPipelineDescriber.Describe<TRequest, TResponse>()` lists handlers and behaviors in execution order.
 

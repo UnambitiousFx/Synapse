@@ -2,7 +2,7 @@
 
     <PropertyGroup>
         <TargetFrameworks>$(LibraryTargetFrameworks)</TargetFrameworks>
-        <Description>Test doubles for UnambitiousFx.Synapse, independent of any test framework: an IEmitter that records events and an IInvoker that answers by request type.</Description>
+        <Description>Test doubles for UnambitiousFx.Synapse, independent of any test framework: an IEmitter that records events, an IInvoker that answers by request type and an IAfterCommit that runs its actions on demand.</Description>
     </PropertyGroup>
 
     <ItemGroup>
