@@ -65,6 +65,7 @@ filed as a GitHub issue with minimal editing.
 | [081](081-a-second-addsynapse-call-discards-the-first-ones-registrations.md) | A second `AddSynapse` call replaced the request, void request and stream dispatchers of the first one, threw on an event both calls knew, and reset the outbox storage, publishing mode, orchestrator and context factory to their defaults; the handlers of every call are now merged and a setting only changes when a call sets it explicitly | ✅ Resolved | **High** | Core DI |
 | [082](082-a-failed-rollback-hides-the-exception-of-the-handler.md) | When a handler threw and the rollback failed too, `TransactionBehavior` let the rollback exception replace the handler's; the handler's exception now reaches the caller and the rollback failure is logged, and `EfCoreTransactionManager` refuses to commit a transaction in which a nested scope failed to roll back | ✅ Resolved | Medium | Pipeline / CQRS |
 | [083](083-mcp-answers-not-found-for-a-missing-scope-or-role.md) | With `HideExistence` on, `DefaultMcpFailurePolicy` answered `NOT_FOUND` for a missing scope or role, as for a denied resource, so an assistant searched for another identifier instead of reporting a missing permission; `Synapse.Authorization` now marks those two failures and the policy shows them | ✅ Resolved | Medium | Authorization |
+| [084](084-an-unreadable-outbox-row-blocks-the-whole-batch.md) | A stored outbox row whose event type no longer resolved, or whose payload or headers did not deserialize, made the EF Core and ADO.NET storages throw for the whole batch, so no pending entry was dispatched; the row is now dead-lettered with its reason and the others are returned | ✅ Resolved | **High** | Outbox |
 
 > **Discovery context:** 001–003 were found while building the pipeline-behavior showcase in
 > `examples/MinimalApi` on branch `feature/typed-pipeline-behaviors` against .NET 10 with
@@ -86,7 +87,8 @@ filed as a GitHub issue with minimal editing.
 > compatible and resolved on `feat/209-authorization-native-aot` (PR #212). 077 was filed as issue #221
 > from a Native AOT deployment on linux-musl-arm64 and resolved on `fix/221-validate-on-start-deadlock`. 078 was filed as issue #223 and resolved on
 > `fix/223-async-disposable-scopes`. 079 was filed as issue #231 and resolved on
-> `fix/231-validation-single-failure`.
+> `fix/231-validation-single-failure`. 084 is point 4 of issue #252, resolved on
+> `fix/252-unreadable-outbox-row`.
 >
 > Each file is the report as written at discovery. Where a later change replaced the mechanism a report
 > describes — most often the v2 context-propagation refactor, which removed `CorrelationContext`,

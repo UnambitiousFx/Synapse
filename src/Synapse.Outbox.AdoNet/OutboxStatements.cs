@@ -42,6 +42,8 @@ internal sealed class OutboxStatements
                               next_attempt_at = NULL, claimed_until = NULL, claim_token = NULL
                           WHERE id = @id
                           """;
+        DeadLetterClaimable = $"{MarkDeadLetter} AND {claimable}";
+        DeadLetterClaimed = $"{MarkDeadLetter} AND {pending} AND claim_token = @claim_token";
         SelectDeadLetter =
             $"SELECT {EntryColumns} FROM {table} WHERE dead_letter = {dialect.True} ORDER BY created_at, id";
         SelectAttempts = $"SELECT attempts FROM {table} WHERE id = @id";
@@ -63,6 +65,13 @@ internal sealed class OutboxStatements
     public string MarkProcessed { get; }
     public string MarkFailed { get; }
     public string MarkDeadLetter { get; }
+
+    /// <summary>Dead-letters a row only while it is pending and nobody holds a claim on it.</summary>
+    public string DeadLetterClaimable { get; }
+
+    /// <summary>Dead-letters a row only while it is pending and still held by the given claim.</summary>
+    public string DeadLetterClaimed { get; }
+
     public string SelectDeadLetter { get; }
     public string SelectAttempts { get; }
     public string CountPending { get; }
