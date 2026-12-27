@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
 using UnambitiousFx.Synapse.Pipelines;
+using UnambitiousFx.Synapse.Tests.Definitions;
 
 namespace UnambitiousFx.Synapse.Tests;
 
@@ -145,6 +146,91 @@ public sealed class PipelineBehaviorDeduplicationTests
         Assert.Contains("Singleton", ex.Message);
         Assert.Contains("Scoped", ex.Message);
     }
+
+    [Theory]
+    [MemberData(nameof(RegistrationNames))]
+    public void Registering_a_behavior_again_with_another_lifetime_throws(string registration)
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var register = Registrations[registration];
+        register(services, ServiceLifetime.Singleton);
+
+        // Act (When)
+        var exception = Assert.Throws<InvalidOperationException>(() => register(services, ServiceLifetime.Scoped));
+
+        // Assert (Then)
+        Assert.Contains("Singleton", exception.Message);
+        Assert.Contains("Scoped", exception.Message);
+    }
+
+    [Fact]
+    public void Behavior_preregistered_via_typed_factory_with_conflicting_lifetime_throws()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        services.AddSingleton<IRequestPipelineBehavior<DedupRequest>, CountingBehavior>(_ =>
+            new CountingBehavior(new ExecutionCounter()));
+
+        // Act (When) / Assert (Then)
+        Assert.Throws<InvalidOperationException>(() =>
+            services.RegisterRequestPipelineBehavior<CountingBehavior, DedupRequest>());
+    }
+
+    [Fact]
+    public void Behavior_registered_under_its_own_type_or_a_key_does_not_conflict()
+    {
+        // Arrange (Given) — neither registration is part of the pipeline the behavior is added to
+        var services = new ServiceCollection();
+        services.AddSingleton<CountingBehavior>();
+        services.AddKeyedSingleton<IRequestPipelineBehavior<DedupRequest>, CountingBehavior>("key");
+
+        // Act (When)
+        services.RegisterRequestPipelineBehavior<CountingBehavior, DedupRequest>();
+
+        // Assert (Then)
+        var descriptor = Assert.Single(services, d =>
+            !d.IsKeyedService && d.ServiceType == typeof(IRequestPipelineBehavior<DedupRequest>));
+        Assert.Equal(ServiceLifetime.Scoped, descriptor.Lifetime);
+    }
+
+    private static readonly Dictionary<string, Action<IServiceCollection, ServiceLifetime>> Registrations = new()
+    {
+        ["request"] = (s, l) => s.RegisterRequestPipelineBehavior<CountingBehavior, DedupRequest>(l),
+        ["request with response"] = (s, l) =>
+            s.RegisterRequestPipelineBehavior<CountingBehaviorWithResponse, DedupRequestWithResponse, int>(l),
+        ["result"] = (s, l) => s.RegisterResultPipelineBehavior<IVoidResultBehavior, DedupRequest>(l),
+        ["result with response"] = (s, l) =>
+            s.RegisterResultPipelineBehavior<IValueResultBehavior, DedupRequestWithResponse, int>(l),
+        ["event"] = (s, l) => s.RegisterEventPipelineBehavior<IEventBehavior, EventExample>(l),
+        ["stream"] = (s, l) => s.RegisterStreamRequestPipelineBehavior<IStreamBehavior, DedupStreamRequest, int>(l),
+        ["cqrs boundary"] = (s, l) => s.RegisterCqrsBoundaryEnforcement<DedupRequest>(l),
+        ["cqrs boundary with response"] = (s, l) =>
+            s.RegisterCqrsBoundaryEnforcement<DedupRequestWithResponse, int>(l),
+        ["outbox discard"] = (s, l) => s.RegisterOutboxDiscardOnFailure<DedupRequest>(l),
+        ["outbox discard with response"] = (s, l) =>
+            s.RegisterOutboxDiscardOnFailure<DedupRequestWithResponse, int>(l),
+        ["validator"] = (s, l) => s.RegisterValidator<IVoidValidator, DedupRequest>(l),
+        ["validator with response"] = (s, l) =>
+            s.RegisterValidator<IValueValidator, DedupRequestWithResponse, int>(l)
+    };
+
+    public static TheoryData<string> RegistrationNames => [.. Registrations.Keys];
+
+    // Never resolved: the lifetime check only compares types.
+    private interface IVoidResultBehavior : IResultPipelineBehavior<DedupRequest, Result>;
+
+    private interface IValueResultBehavior : IResultPipelineBehavior<DedupRequestWithResponse, Result<int>>;
+
+    private interface IEventBehavior : IEventPipelineBehavior<EventExample>;
+
+    private interface IStreamBehavior : IStreamRequestPipelineBehavior<DedupStreamRequest, int>;
+
+    private interface IVoidValidator : IRequestValidator<DedupRequest>;
+
+    private interface IValueValidator : IRequestValidator<DedupRequestWithResponse>;
+
+    private sealed record DedupStreamRequest : IStreamRequest<int>;
 
     private sealed class BehaviorGroup : IRegisterGroup
     {
