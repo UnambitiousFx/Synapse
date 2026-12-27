@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -471,6 +472,12 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
         return this;
     }
 
+    public ISynapseConfig ConfigureOutboxSerialization(Action<OutboxSerializationOptions> configure)
+    {
+        _actions.Add(svc => svc.Configure(configure));
+        return this;
+    }
+
     public ISynapseConfig AddOutboxDispatcher(Action<OutboxDispatcherOptions>? configure = null)
     {
         _outboxDispatcherConfigure = configure ?? (_ => { });
@@ -629,8 +636,13 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
         // Built only for its check of duplicate names, which must stop the start-up rather than the first event stored.
         _ = new OutboxEventSerializer(types);
 
-        services.TryAddSingleton<IOutboxEventSerializer>(sp => new OutboxEventSerializer(
-            sp.GetRequiredService<IOptions<EventDispatcherOptions>>().Value.Dispatchers.Keys));
+        services.TryAddSingleton<IOutboxEventSerializer>(sp =>
+        {
+            var resolvers = sp.GetRequiredService<IOptions<OutboxSerializationOptions>>().Value.TypeInfoResolverChain;
+            return new OutboxEventSerializer(
+                sp.GetRequiredService<IOptions<EventDispatcherOptions>>().Value.Dispatchers.Keys,
+                resolvers.Count == 0 ? null : JsonTypeInfoResolver.Combine(resolvers.ToArray()));
+        });
     }
 
     // Two AddSynapse calls can know the same type: a generated RegisterGroup also covers the events of the assemblies

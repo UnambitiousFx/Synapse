@@ -260,6 +260,35 @@ moving a class that has no stable name also changes what is written, so give it 
 
 You can set `[EventName]` directly when no other version is running during the upgrade, or when the event is new.
 
+## JSON metadata and Native AOT
+
+Persistent storages serialize events with System.Text.Json. By default they use reflection, which Native AOT and
+trimming disable. Add a source-generated context that lists the events you store:
+
+```csharp
+[JsonSerializable(typeof(BookAdded))]
+internal sealed partial class CatalogJsonContext : JsonSerializerContext;
+
+services.AddSynapse(cfg =>
+{
+    cfg.AddRegisterGroup(new RegisterGroup());
+    cfg.ConfigureOutboxSerialization(o => o.TypeInfoResolverChain.Add(CatalogJsonContext.Default));
+});
+```
+
+- Calls add up, so each module can add its own context.
+- Once a context is added, reflection is no longer used, whatever the runtime. Storing an event that no context lists
+  throws a `NotSupportedException`, so an omission shows before you publish with Native AOT.
+- Only the metadata of the context is used. Its options, such as a naming policy, do not apply, so adding one does not
+  change the format of the payload.
+- Under Native AOT without any context, storing and reading events throw an `InvalidOperationException`. Pending
+  entries stay pending.
+- A closed generic event such as `Changed<Order>` is not listed by the generated `RegisterGroup`. Under Native AOT, it
+  can be read only if a handler is registered for it.
+
+The [ADO.NET storage](./outbox-adonet#native-aot) is compatible with Native AOT, the
+[EF Core storage](./outbox-entityframeworkcore#native-aot) is not.
+
 ## Replace the storage for production
 
 The built-in `InMemoryEventOutboxStorage` is suitable for testing and simple scenarios. For production, replace it with a persistent implementation. `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships a ready-made, transactional one — see [EF Core outbox storage](./outbox-entityframeworkcore) for installation, the multi-`DbContext` (modular monolith) transaction-sharing pattern, and migrations. Without EF Core, `UnambitiousFx.Synapse.Outbox.AdoNet` does the same over plain ADO.NET for PostgreSQL and SQL Server — see [ADO.NET outbox storage](./outbox-adonet). With EF Core, in short:
