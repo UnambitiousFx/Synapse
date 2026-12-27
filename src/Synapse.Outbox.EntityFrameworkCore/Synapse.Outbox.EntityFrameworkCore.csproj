@@ -2,9 +2,9 @@
 
     <PropertyGroup>
         <TargetFrameworks>$(LibraryTargetFrameworks)</TargetFrameworks>
-        <!-- EF Core's dynamic model building and reflection-based JSON (de)serialization of arbitrary
-             IEvent payload types are not AOT-safe without additional ceremony (compiled models,
-             per-type JsonSerializerContext) that is out of scope for this package. -->
+        <!-- EF Core's Native AOT support is experimental and needs every query to be precompiled in the application,
+             which excludes the queries this package composes dynamically over any DbContext:
+             https://learn.microsoft.com/ef/core/performance/nativeaot-and-precompiled-queries -->
         <IsAotCompatible>false</IsAotCompatible>
     </PropertyGroup>
 

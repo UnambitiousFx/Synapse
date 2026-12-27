@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -7,7 +8,7 @@ using UnambitiousFx.Synapse.Abstractions;
 namespace UnambitiousFx.Synapse.Tests.DependencyInjection;
 
 [TestSubject(typeof(SynapseConfig))]
-public sealed class OutboxEventSerializerRegistrationTests
+public sealed partial class OutboxEventSerializerRegistrationTests
 {
     [Fact]
     public void AddSynapse_WithARegisteredNamedEvent_ResolvesASerializerThatUsesItsName()
@@ -71,6 +72,54 @@ public sealed class OutboxEventSerializerRegistrationTests
         // Assert (Then)
         Assert.Same(custom, provider.GetRequiredService<IOutboxEventSerializer>());
     }
+
+    [Fact]
+    public void ConfigureOutboxSerialization_CalledPerModule_CombinesTheirContexts()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        services.AddSynapse(cfg =>
+        {
+            cfg.RegisterEventHandler<Handler<FirstEvent>, FirstEvent>();
+            cfg.ConfigureOutboxSerialization(o => o.TypeInfoResolverChain.Add(FirstContext.Default));
+        });
+        services.AddSynapse(cfg =>
+        {
+            cfg.RegisterEventHandler<Handler<OtherEvent>, OtherEvent>();
+            cfg.ConfigureOutboxSerialization(o => o.TypeInfoResolverChain.Add(OtherContext.Default));
+        });
+        using var provider = services.BuildServiceProvider();
+
+        // Act (When)
+        var serializer = provider.GetRequiredService<IOutboxEventSerializer>();
+
+        // Assert (Then)
+        Assert.True(serializer.Deserialize("shared.name", serializer.Serialize(new FirstEvent()).Payload).IsSuccess);
+        Assert.True(serializer.Deserialize("other.name", serializer.Serialize(new OtherEvent()).Payload).IsSuccess);
+    }
+
+    [Fact]
+    public void ConfigureOutboxSerialization_WithAContextThatMissesAnEvent_ThrowsWhenItIsStored()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        services.AddSynapse(cfg =>
+        {
+            cfg.RegisterEventHandler<Handler<OtherEvent>, OtherEvent>();
+            cfg.ConfigureOutboxSerialization(o => o.TypeInfoResolverChain.Add(FirstContext.Default));
+        });
+        using var provider = services.BuildServiceProvider();
+        var serializer = provider.GetRequiredService<IOutboxEventSerializer>();
+
+        // Act & Assert (When/Then)
+        Assert.Throws<NotSupportedException>(() => serializer.Serialize(new OtherEvent()));
+    }
+
+    [JsonSerializable(typeof(FirstEvent))]
+    private sealed partial class FirstContext : JsonSerializerContext;
+
+    [JsonSerializable(typeof(OtherEvent))]
+    private sealed partial class OtherContext : JsonSerializerContext;
 
     [EventName("shared.name")]
     public sealed record FirstEvent : IEvent;

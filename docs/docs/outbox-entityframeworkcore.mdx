@@ -191,6 +191,12 @@ event type while such rows are pending, they can no longer be dispatched. Give t
 name](./outbox#event-names) with `[EventName]`, and declare its earlier names with `[EventAlias]`. Rows stored before
 that stay readable.
 
+### Native AOT
+
+The package is not compatible with Native AOT. EF Core's own support is
+[experimental](https://learn.microsoft.com/ef/core/performance/nativeaot-and-precompiled-queries) and does not cover
+queries composed dynamically, which this storage uses. Use the [ADO.NET storage](./outbox-adonet#native-aot) instead.
+
 ### Rows that cannot be read
 
 A row is unreadable when its name matches no event, when its type is not an `IEvent`, or when its payload or headers

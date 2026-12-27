@@ -16,6 +16,7 @@ var services = new ServiceCollection()
     {
         cfg.AddRegisterGroup(new RegisterGroup());
         cfg.AddTransactions<CountingTransactionManager>();
+        cfg.ConfigureOutboxSerialization(o => o.TypeInfoResolverChain.Add(OutboxJsonContext.Default));
     })
     .AddSynapseAuthorization(o =>
     {
@@ -83,6 +84,8 @@ var describer = services.GetRequiredService<IPipelineDescriber>();
 CheckDescription("describe struct query by type", describer.Describe(typeof(Count)), describer.Describe<Count, int>());
 CheckDescription("describe command by type", describer.Describe(typeof(Deposit)), describer.Describe<Deposit>());
 CheckDescription("describe event by type", describer.DescribeEvent(typeof(Pinged)), describer.DescribeEvent<Pinged>());
+
+failed |= !OutboxCases.Run(services.GetRequiredService<IOutboxEventSerializer>());
 
 return failed ? 1 : 0;
 

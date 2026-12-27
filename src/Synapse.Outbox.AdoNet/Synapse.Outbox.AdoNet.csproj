@@ -2,9 +2,6 @@
 
     <PropertyGroup>
         <TargetFrameworks>$(LibraryTargetFrameworks)</TargetFrameworks>
-        <!-- Stored events are (de)serialized with reflection-based System.Text.Json over arbitrary IEvent
-             payload types, which is not AOT-safe without a per-type JsonSerializerContext. -->
-        <IsAotCompatible>false</IsAotCompatible>
     </PropertyGroup>
 
     <ItemGroup>

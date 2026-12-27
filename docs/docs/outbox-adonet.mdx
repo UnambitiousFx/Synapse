@@ -112,6 +112,12 @@ unlimited claim is one statement that locks and returns the entire backlog, all 
 once. A bounded batch keeps each claim short, and the dispatcher polls again straight away after a full
 one.
 
+## Native AOT
+
+The package is compatible with Native AOT, provided you add the
+[JSON metadata of your events](./outbox#json-metadata-and-native-aot). It is verified with Npgsql on PostgreSQL. For
+another driver, check its own support for Native AOT.
+
 ## Limitations
 
 By default, a row stores its event's assembly-qualified CLR name in `event_type`. If you rename, move or delete the

@@ -380,6 +380,20 @@ public interface ISynapseConfig
     ISynapseConfig ConfigureOutbox(Action<OutboxOptions> configure);
 
     /// <summary>
+    ///     Provides the JSON metadata of the events stored in the outbox. Required under Native AOT.
+    /// </summary>
+    /// <remarks>
+    ///     <code>
+    ///     cfg.ConfigureOutboxSerialization(o =&gt; o.TypeInfoResolverChain.Add(CatalogJsonContext.Default));
+    ///     </code>
+    ///     Calls add up, so each module can add its own context. The in-memory storage does not serialize events and
+    ///     ignores this.
+    /// </remarks>
+    /// <param name="configure">Adds the source-generated contexts.</param>
+    /// <returns>The same config, for chaining.</returns>
+    ISynapseConfig ConfigureOutboxSerialization(Action<OutboxSerializationOptions> configure);
+
+    /// <summary>
     ///     Adds a hosted service that polls the outbox and dispatches pending events in the background, so events
     ///     stored with <see cref="EmitMode.Outbox" /> are delivered without an explicit
     ///     <see cref="IOutboxCommit.CommitAsync" /> call. That call keeps working alongside it.

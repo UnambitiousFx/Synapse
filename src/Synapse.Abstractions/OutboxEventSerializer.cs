@@ -148,8 +148,8 @@ public sealed partial class OutboxEventSerializer : IOutboxEventSerializer
         {
             throw new InvalidOperationException(
                 "Outbox events cannot be serialized: reflection-based JSON is disabled, as it is under Native AOT, " +
-                "and no JSON metadata was provided. Pass a source-generated JsonSerializerContext that includes the " +
-                "events to the outbox serializer.");
+                "and no JSON metadata was provided. Add a source-generated JsonSerializerContext that includes the " +
+                "events with ISynapseConfig.ConfigureOutboxSerialization.");
         }
     }
 
