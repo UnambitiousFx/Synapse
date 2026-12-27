@@ -76,6 +76,8 @@ Both storages mapped the rows with a `ToOutboxEntry` that threw, called on every
 
 - Each row is read on its own. One that cannot be read is dead-lettered with a reason naming the cause (type not
   resolved, not an `IEvent`, payload, headers), and logged as an error. Its attempt is recorded.
+- A claim limited by `BatchSize` is topped up when it met unreadable rows, so they do not delay the readable ones until
+  the next poll.
 - The update only applies while the row is pending and still held by the claim that read it, so a row that another
   process has taken or completed is left alone. With EF Core it does not go through `SaveChangesAsync`, so the
   application's unsaved changes stay unsaved.

@@ -123,7 +123,9 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .ThenBy(e => e.Id)
             .ToListAsync(cancellationToken);
 
-        return await ReadOrDeadLetterAsync(rows, Claimable(now), cancellationToken);
+        var entries = new List<OutboxEntry>(rows.Count);
+        await ReadOrDeadLetterAsync(entries, rows, Claimable(now), cancellationToken);
+        return entries;
     }
 
     /// <inheritdoc />
@@ -149,7 +151,30 @@ public sealed class EfCoreEventOutboxStorage<TContext>
         TimeSpan leaseDuration,
         CancellationToken cancellationToken = default)
     {
+        // Shared by every round, so that an entry claimed by one is never due again for the next.
         var now = DateTimeOffset.UtcNow;
+        var entries = new List<OutboxEntry>();
+
+        // Unreadable rows took places in the batch. Left short, it would look like the end of the backlog, and the
+        // dispatcher would wait for its next poll with readable entries still pending.
+        while (await ClaimIntoAsync(entries, maxCount - entries.Count, now, leaseDuration, cancellationToken) &&
+               entries.Count < maxCount)
+        {
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    ///     Claims one round of entries and adds the readable ones to <paramref name="entries" />.
+    /// </summary>
+    /// <returns><see langword="true" /> when some of the claimed rows could not be read.</returns>
+    private async ValueTask<bool> ClaimIntoAsync(List<OutboxEntry> entries,
+        int? maxCount,
+        DateTimeOffset now,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
         DateTimeOffset? claimedUntil = now + leaseDuration;
         Guid? token = Guid.NewGuid();
 
@@ -161,7 +186,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .ToListAsync(cancellationToken);
         if (candidateIds.Count == 0)
         {
-            return [];
+            return false;
         }
 
         var claimedCount = await Claimable(now)
@@ -172,7 +197,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
                 cancellationToken);
         if (claimedCount == 0)
         {
-            return [];
+            return false;
         }
 
         var rows = await _context.Set<OutboxEntity>()
@@ -183,7 +208,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             .ThenBy(e => e.Id)
             .ToListAsync(cancellationToken);
 
-        return await ReadOrDeadLetterAsync(rows,
+        return await ReadOrDeadLetterAsync(entries, rows,
             _context.Set<OutboxEntity>()
                 .Where(e => !e.Processed && !e.DeadLetter && !e.Discarded && e.ClaimToken == token),
             cancellationToken);
@@ -411,19 +436,22 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// <summary>
     ///     Rehydrates the rows, moving the ones that cannot be read to the dead-letter queue.
     /// </summary>
+    /// <param name="entries">Receives the entries that can be read.</param>
     /// <param name="rows">The rows of the batch.</param>
     /// <param name="stillOurs">
     ///     The rows this call may still write to, so one that another process has claimed or completed since it was
     ///     read is left alone.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    private async ValueTask<IReadOnlyList<OutboxEntry>> ReadOrDeadLetterAsync(List<OutboxEntity> rows,
+    /// <returns><see langword="true" /> when some rows could not be read.</returns>
+    private async ValueTask<bool> ReadOrDeadLetterAsync(List<OutboxEntry> entries,
+        List<OutboxEntity> rows,
         IQueryable<OutboxEntity> stillOurs,
         CancellationToken cancellationToken)
     {
         DateTimeOffset? noDate = null;
         Guid? noToken = null;
-        var entries = new List<OutboxEntry>(rows.Count);
+        var unreadable = false;
         foreach (var row in rows)
         {
             if (TryReadEntry(row, out var reason) is { } entry)
@@ -432,6 +460,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
                 continue;
             }
 
+            unreadable = true;
             var id = row.Id;
             // Not SaveChangesAsync: the context belongs to the application, whose unsaved changes must stay unsaved.
             var updated = await stillOurs
@@ -459,7 +488,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             }
         }
 
-        return entries;
+        return unreadable;
     }
 
     /// <summary>

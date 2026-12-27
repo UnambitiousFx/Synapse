@@ -457,6 +457,32 @@ public abstract class AdoNetEventOutboxStorageTests
     }
 
     [Fact]
+    public async Task ClaimPendingEventsAsync_WithMaxCountAndUnreadableRowsFirst_FillsTheBatchWithReadableOnes()
+    {
+        // Arrange (Given) — a batch cut short would make the dispatcher wait a full polling interval
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        for (var i = 0; i < 3; i++)
+        {
+            await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+        }
+
+        foreach (var name in new[] { "first", "second", "third" })
+        {
+            await Task.Delay(5, Token);
+            await storage.AddAsync(new OutboxTestEvent(name), NoHeaders, Token);
+        }
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(2, Lease, Token);
+
+        // Assert (Then) — and no more than asked for, so the third stays claimable
+        Assert.Equal(["first", "second"], claimed.Select(e => ((OutboxTestEvent)e.Event).Name));
+        Assert.Equal(3, await storage.GetDeadLetterCountAsync(Token));
+        Assert.Single(await storage.GetPendingEventsAsync(Token));
+    }
+
+    [Fact]
     public async Task GetDeadLetterEventsAsync_WithAnUnreadableRow_ReturnsTheReadableOnesAndCountsBoth()
     {
         // Arrange (Given)

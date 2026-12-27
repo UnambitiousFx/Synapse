@@ -144,8 +144,10 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         await using var command = CreateCommand(connection, _sql.SelectClaimable);
         var now = DateTimeOffset.UtcNow;
         AddParameter(command, "now", now, DbType.DateTimeOffset);
-        return await ReadOrDeadLetterAsync(command, _sql.DeadLetterClaimable,
+        var entries = new List<OutboxEntry>();
+        await ReadOrDeadLetterAsync(entries, command, _sql.DeadLetterClaimable,
             update => AddParameter(update, "now", now, DbType.DateTimeOffset), cancellationToken);
+        return entries;
     }
 
     /// <inheritdoc />
@@ -160,7 +162,30 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         TimeSpan leaseDuration,
         CancellationToken cancellationToken = default)
     {
+        // Shared by every round, so that an entry claimed by one is never due again for the next.
         var now = DateTimeOffset.UtcNow;
+        var entries = new List<OutboxEntry>();
+
+        // Unreadable rows took places in the batch. Left short, it would look like the end of the backlog, and the
+        // dispatcher would wait for its next poll with readable entries still pending.
+        while (await ClaimIntoAsync(entries, maxCount - entries.Count, now, leaseDuration, cancellationToken) &&
+               entries.Count < maxCount)
+        {
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    ///     Claims one round of entries and adds the readable ones to <paramref name="entries" />.
+    /// </summary>
+    /// <returns><see langword="true" /> when some of the claimed rows could not be read.</returns>
+    private async ValueTask<bool> ClaimIntoAsync(List<OutboxEntry> entries,
+        int? maxCount,
+        DateTimeOffset now,
+        TimeSpan leaseDuration,
+        CancellationToken cancellationToken)
+    {
         var token = Guid.NewGuid();
         await using var connection = await _dataSource.OpenConnectionAsync(cancellationToken);
         await using var command = CreateCommand(connection, maxCount.HasValue ? _sql.ClaimLimited : _sql.Claim);
@@ -172,7 +197,7 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
             AddParameter(command, "max_count", maxCount.Value, DbType.Int32);
         }
 
-        return await ReadOrDeadLetterAsync(command, _sql.DeadLetterClaimed,
+        return await ReadOrDeadLetterAsync(entries, command, _sql.DeadLetterClaimed,
             update => AddParameter(update, "claim_token", token, DbType.Guid), cancellationToken);
     }
 
@@ -405,18 +430,21 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
     /// <summary>
     ///     Runs the statement and rehydrates its rows, moving the ones that cannot be read to the dead-letter queue.
     /// </summary>
+    /// <param name="entries">Receives the entries that can be read.</param>
     /// <param name="command">The statement that returns the batch.</param>
     /// <param name="deadLetterSql">
     ///     Dead-letters one row, provided no other process has claimed or completed it since it was read.
     /// </param>
     /// <param name="addGuardParameter">Adds the parameter that condition compares with.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    private async ValueTask<IReadOnlyList<OutboxEntry>> ReadOrDeadLetterAsync(DbCommand command,
+    /// <returns><see langword="true" /> when some rows could not be read.</returns>
+    private async ValueTask<bool> ReadOrDeadLetterAsync(List<OutboxEntry> entries,
+        DbCommand command,
         string deadLetterSql,
         Action<DbCommand> addGuardParameter,
         CancellationToken cancellationToken)
     {
-        var entries = new List<OutboxEntry>();
+        var unreadable = false;
         foreach (var row in await ReadRowsAsync(command, cancellationToken))
         {
             if (TryReadEntry(row, out var reason) is { } entry)
@@ -425,6 +453,7 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
                 continue;
             }
 
+            unreadable = true;
             var id = row.Id;
             await using var update = CreateCommand(command.Connection!, deadLetterSql);
             AddParameter(update, "id", id, DbType.Guid);
@@ -438,7 +467,7 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
             }
         }
 
-        return entries;
+        return unreadable;
     }
 
     private static async ValueTask<List<StoredRow>> ReadRowsAsync(DbCommand command,

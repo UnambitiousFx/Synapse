@@ -71,6 +71,25 @@ public sealed class EfCoreEventOutboxStorageUnreadableRowTests
     }
 
     [Fact]
+    public async Task ClaimPendingEventsAsync_WithMaxCountAndUnreadableRowsFirst_FillsTheBatchWithReadableOnes()
+    {
+        // Arrange (Given) — a batch cut short would make the dispatcher wait a full polling interval
+        await using var database = await SqliteInMemoryDatabase.CreateAsync(Token);
+        await SeedAsync(database, CreateUnreadableRow(), CreateUnreadableRow(), CreateUnreadableRow(),
+            CreateRow("first", 1), CreateRow("second", 2), CreateRow("third", 3));
+        await using var context = database.CreateContext();
+        var storage = new EfCoreEventOutboxStorage<OutboxDbContext>(context);
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(2, Lease, Token);
+
+        // Assert (Then) — and no more than asked for, so the third stays claimable
+        Assert.Equal(["first", "second"], claimed.Select(e => ((OutboxTestEvent)e.Event).Name));
+        Assert.Equal(3, await storage.GetDeadLetterCountAsync(Token));
+        Assert.Single(await storage.GetPendingEventsAsync(Token));
+    }
+
+    [Fact]
     public async Task GetDeadLetterEventsAsync_WithAnUnreadableRow_ReturnsTheReadableOnesAndCountsBoth()
     {
         // Arrange (Given)
