@@ -110,8 +110,9 @@ With `EfCoreTransactionManager`:
   not cancel the clean-up of a write that is already durable. Use the `token` parameter rather than the handler's
   `ct`, and give an action that may hang its own timeout.
 - **Follow-up work.** An action may invoke another `ITransactional` command: it opens a new transaction, with its own
-  actions. A failed `Result` is not an exception, so the action must check it. The first transaction is over by then,
-  so an action cannot register another action: do the work directly.
+  actions. Its events are flushed with those of the first request, once every action has run. A failed `Result`
+  is not an exception, so the action must check it. The first transaction is over by then, so an action cannot
+  register another action: do the work directly.
 - **Child DI scope.** A command dispatched from a child scope has its own root transaction. Its actions run when that
   one commits, even if the outer command then rolls back.
 

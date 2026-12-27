@@ -78,6 +78,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
 
     // False inside a transaction the application opened: its commit is never seen here.
     private bool _ownsTransaction;
+    private bool _runningAfterCommit;
 
     /// <summary>
     ///     Creates the manager.
@@ -288,6 +289,8 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
 
     private async ValueTask RunAfterCommitAsync(List<Func<CancellationToken, ValueTask>> actions)
     {
+        var alreadyRunning = _runningAfterCommit;
+        _runningAfterCommit = true;
         foreach (var action in actions)
         {
             try
@@ -300,6 +303,8 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
                 _logger.LogError(ex, "An after-commit action failed; the transaction stays committed");
             }
         }
+
+        _runningAfterCommit = alreadyRunning;
     }
 
     /// <summary>
@@ -308,7 +313,9 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
     /// </summary>
     private async ValueTask FlushOutboxAsync(CancellationToken cancellationToken)
     {
-        if (!_options.FlushOutboxOnCommit)
+        // A flush claims every pending event. In a command invoked by an after-commit action, it would dispatch the
+        // events of the enclosing request before its remaining actions; that request flushes them all once they ran.
+        if (!_options.FlushOutboxOnCommit || _runningAfterCommit)
         {
             return;
         }

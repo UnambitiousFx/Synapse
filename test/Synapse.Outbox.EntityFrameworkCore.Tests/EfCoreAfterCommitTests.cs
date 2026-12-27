@@ -271,7 +271,7 @@ public sealed class EfCoreAfterCommitTests
     }
 
     [Fact]
-    public async Task Register_WhenAnActionInvokesATransactionalCommand_CommitsItWithItsOwnActions()
+    public async Task Register_WhenAnActionInvokesATransactionalCommand_CommitsItAndFlushesOnceAfterEveryAction()
     {
         // Arrange (Given)
         await using var fixture = await Fixture.CreateAsync();
@@ -294,7 +294,7 @@ public sealed class EfCoreAfterCommitTests
         });
 
         // Assert (Then)
-        Assert.Equal(["follow-up", "flush", "next", "flush"], fixture.Log);
+        Assert.Equal(["follow-up", "next", "flush"], fixture.Log);
         Assert.Equal(["follow-up"], await fixture.Database.CommittedRecordsAsync(Ct));
         Assert.Empty(fixture.LoggedErrors);
     }
