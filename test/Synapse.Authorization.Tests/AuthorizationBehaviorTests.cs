@@ -336,6 +336,24 @@ public sealed class ResourceAuthorizationBehaviorTests
         Assert.Equal(1, calls.Count);
     }
 
+    [Theory]
+    [InlineData(true, "Access 'write' to the resource denied.")]
+    [InlineData(false, "Access 'write' denied: no IResourceAccessPolicy is registered.")]
+    public async Task HandleAsync_ResourceDenied_SaysWhetherAPolicyIsRegistered(bool hasPolicy, string message)
+    {
+        // Arrange (Given) — the substitute policy denies
+        var behavior = new ResourceAuthorizationBehavior<RenameItem, Result>(Principals.Authenticated(), [],
+            hasPolicy ? Substitute.For<IResourceAccessPolicy>() : null);
+
+        // Act (When)
+        var result = await behavior.HandleAsync(new RenameItem("item-7", "new name"),
+            new PipelineCalls().Next<RenameItem>(), TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.TryGetFailure(out var failure));
+        Assert.Equal(message, failure.Message);
+    }
+
     [Fact]
     public async Task HandleAsync_WhenPolicyDenies_ReturnsUnauthorizedFailureAndRecordsDenial()
     {

@@ -138,6 +138,57 @@ public sealed class SystemPrincipalTests
         await resourcePolicy.ReceivedWithAnyArgs(1).CheckAsync(null!, null!, CancellationToken.None);
     }
 
+    [Theory]
+    [InlineData(SystemBypass.ResourceChecks)]
+    [InlineData(SystemBypass.None)]
+    public async Task InvokeAsync_UnauthenticatedSystemWithoutIdentityBypass_IsUnauthenticated(SystemBypass bypass)
+    {
+        // Arrange (Given)
+        await using var provider = BuildProvider(BareSystemPrincipal(), out _, out _, o => o.SystemBypass = bypass);
+        await using var scope = provider.CreateAsyncScope();
+        var invoker = scope.ServiceProvider.GetRequiredService<IInvoker>();
+
+        // Act (When)
+        var result = await invoker.InvokeAsync(new GetItem("1"), TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.TryGetFailure(out var failure));
+        Assert.IsType<UnauthenticatedFailure>(failure);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WithoutBypass_AsksTheRequestPolicyAboutTheSystem()
+    {
+        // Arrange (Given) — the substitute policy denies
+        await using var provider = BuildProvider(SystemPrincipal.Instance, out _, out var requestPolicy,
+            o => o.SystemBypass = SystemBypass.None);
+        await using var scope = provider.CreateAsyncScope();
+        var invoker = scope.ServiceProvider.GetRequiredService<IInvoker>();
+
+        // Act (When)
+        var result = await invoker.InvokeAsync(new CreateInvoice("other"), TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.TryGetFailure(out var failure));
+        Assert.IsType<UnauthorizedFailure>(failure);
+        await requestPolicy.ReceivedWithAnyArgs(1).IsAllowedAsync(null!, null!, CancellationToken.None);
+    }
+
+    [Fact]
+    public void Instance_HoldsEveryScopeAndRole()
+    {
+        // Arrange (Given)
+        var principal = SystemPrincipal.Instance;
+
+        // Act (When)
+        var hasScope = principal.HasScope("any-scope");
+        var isInRole = principal.IsInRole("any-role");
+
+        // Assert (Then)
+        Assert.True(hasScope);
+        Assert.True(isInRole);
+    }
+
     [Fact]
     public async Task InvokeStreamAsync_SystemPrincipal_YieldsItemsWithoutAskingPolicy()
     {
