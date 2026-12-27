@@ -1,0 +1,114 @@
+---
+sidebar_position: 13.2
+title: Testing
+description: Unit-test classes that depend on IEmitter or IInvoker with UnambitiousFx.Synapse.Testing — a recording emitter and a stub invoker, independent of any test framework.
+---
+
+# Testing
+
+`UnambitiousFx.Synapse.Testing` provides test doubles for the two interfaces your classes depend on, `IEmitter` and `IInvoker`. It works with any test framework and any mocking library, or none.
+
+```bash
+dotnet add package UnambitiousFx.Synapse.Testing
+```
+
+## Example
+
+The handler to test counts the books, tries to reserve the new one, then announces it:
+
+```csharp
+public sealed record AddBook(string Title) : ICommand;
+
+public sealed record CountBooks : IQuery<int>;
+
+public sealed record ReserveBook(string Title) : ICommand;
+
+public sealed record BookAdded(string Title, int Position, bool Reserved) : IEvent;
+
+public sealed class AddBookHandler(IEmitter emitter, IInvoker invoker) : ICommandHandler<AddBook>
+{
+    public async ValueTask<Result> HandleAsync(AddBook command, CancellationToken cancellationToken = default)
+    {
+        var count = await invoker.InvokeAsync(new CountBooks(), cancellationToken);
+        if (!count.TryGet(out var books, out var failure))
+        {
+            return Result.Failure(failure);
+        }
+
+        // A book that cannot be reserved is still added.
+        var reservation = await invoker.InvokeAsync(new ReserveBook(command.Title), cancellationToken);
+
+        return await emitter.EmitAsync(
+            new BookAdded(command.Title, books + 1, reservation.IsSuccess), cancellationToken);
+    }
+}
+```
+
+The test gives it a `RecordingEmitter` and a `StubInvoker`:
+
+```csharp
+using UnambitiousFx.Functional.Failures;
+using UnambitiousFx.Synapse.Testing;
+
+[Fact]
+public async Task Adding_a_book_announces_it()
+{
+    var emitter = new RecordingEmitter();
+    var invoker = new StubInvoker()
+        .Returns<CountBooks, int>(3)
+        .Fails<ReserveBook>(new ConflictFailure("Already reserved."));
+
+    var result = await new AddBookHandler(emitter, invoker).HandleAsync(new AddBook("Dune"));
+
+    Assert.True(result.IsSuccess);
+    var added = Assert.Single(emitter.Emitted<BookAdded>());
+    Assert.Equal("Dune", added.Title);
+}
+```
+
+## RecordingEmitter
+
+It records every event, dispatches none, and succeeds by default.
+
+| Member | Purpose |
+| --- | --- |
+| `Emitted<TEvent>()` | The events of type `TEvent`, or derived from it, in order. |
+| `Events` | Every event in order, each with its `EmitMode`. |
+| `Fails<TEvent>(failure)` | Emitting a `TEvent`, or a type derived from it, returns `failure`. The last matching call wins. |
+
+- **Mode**: an event emitted without a mode is recorded with `EmitMode.Default`. The mode it stands for is configured in `AddSynapse`, which the emitter does not know.
+- **Failing events are recorded too**, so a test can check that the event was emitted and how the class reacted to the failure.
+- **Batches**: every event of `EmitBatchAsync` is recorded. If some fail, the result is one failure that counts them, not the configured one, because the real emitter does the same.
+
+## StubInvoker
+
+It records every request and gives the answer configured for its type. No handler, validator or other pipeline behavior runs.
+
+| Member | Purpose |
+| --- | --- |
+| `Returns<TRequest, TResponse>(value)` | Answers with `value`. |
+| `Succeeds<TRequest>()` | Answers a request without a response with a success. |
+| `Fails<TRequest>(failure)` | Answers with `failure`, whether the request has a response or not. |
+| `Sent<TRequest>()` | The requests of type `TRequest`, in order. |
+| `Requests` | Every request, in order. |
+
+A request without a configured answer throws an `InvalidOperationException` that names its type, including a request without a response:
+
+```text
+No answer configured for request type 'ReserveBook'. Call Succeeds<ReserveBook>() or Fails<ReserveBook>(failure) on the StubInvoker.
+```
+
+[Streaming requests](./streaming) are not supported: `InvokeStreamAsync` throws a `NotSupportedException`.
+
+## In a service collection
+
+`ReplaceEmitterAndInvoker` replaces both registrations, before or after `AddSynapse`:
+
+```csharp
+var emitter = new RecordingEmitter();
+var invoker = new StubInvoker();
+
+services.ReplaceEmitterAndInvoker(emitter, invoker);
+```
+
+Every scope then shares the same two instances. To test the wiring itself (handlers, behaviors, outbox), keep the real ones and call `AddSynapse` as your application does.
