@@ -11,12 +11,15 @@ namespace UnambitiousFx.Synapse.Testing;
 /// </summary>
 /// <remarks>
 ///     As with the real invoker, the answer is looked up by the exact runtime type of the request. The last answer
-///     configured for a type wins. Streaming requests are not supported.
+///     configured for a type wins; a type with and without a response has one for each. Streaming requests are not supported.
 /// </remarks>
 public sealed class StubInvoker : IInvoker
 {
     private readonly Dictionary<Type, (object? Value, Failure? Failure)> _answers = [];
     private readonly ConcurrentQueue<object> _requests = new();
+
+    // Separate, as in the real invoker: a type can implement both IRequest and IRequest<TResponse>. Null is a success.
+    private readonly Dictionary<Type, Failure?> _voidAnswers = [];
 
     /// <summary>
     ///     Gets a snapshot of every request received, in order, whatever its answer.
@@ -59,7 +62,7 @@ public sealed class StubInvoker : IInvoker
     public StubInvoker Succeeds<TRequest>()
         where TRequest : IRequest
     {
-        _answers[typeof(TRequest)] = (null, null);
+        _voidAnswers[typeof(TRequest)] = null;
         return this;
     }
 
@@ -74,6 +77,7 @@ public sealed class StubInvoker : IInvoker
     {
         ArgumentNullException.ThrowIfNull(failure);
         _answers[typeof(TRequest)] = (null, failure);
+        _voidAnswers[typeof(TRequest)] = failure;
         return this;
     }
 
@@ -83,7 +87,8 @@ public sealed class StubInvoker : IInvoker
         CancellationToken cancellationToken = default)
         where TResponse : notnull
     {
-        return Answer(request) switch
+        Record(request);
+        return _answers.GetValueOrDefault(request.GetType()) switch
         {
             { Failure: { } failure } => ValueTask.FromResult(Result.Failure<TResponse>(failure)),
             { Value: TResponse value } => ValueTask.FromResult(Result.Success(value)),
@@ -97,12 +102,13 @@ public sealed class StubInvoker : IInvoker
         CancellationToken cancellationToken = default)
         where TRequest : IRequest
     {
-        return Answer(request) switch
+        Record(request);
+        if (!_voidAnswers.TryGetValue(request.GetType(), out var failure))
         {
-            { Failure: { } failure } => ValueTask.FromResult(Result.Failure(failure)),
-            { Value: null } => ValueTask.FromResult(Result.Success()),
-            _ => throw NoAnswer(request, $"Succeeds<{request.GetType().Name}>()")
-        };
+            throw NoAnswer(request, $"Succeeds<{request.GetType().Name}>()");
+        }
+
+        return ValueTask.FromResult(failure is null ? Result.Success() : Result.Failure(failure));
     }
 
     /// <summary>
@@ -118,11 +124,10 @@ public sealed class StubInvoker : IInvoker
             $"{nameof(StubInvoker)} does not support streaming requests, but received '{request.GetType().Name}'.");
     }
 
-    private (object? Value, Failure? Failure)? Answer(object request)
+    private void Record(object request)
     {
         ArgumentNullException.ThrowIfNull(request);
         _requests.Enqueue(request);
-        return _answers.TryGetValue(request.GetType(), out var answer) ? answer : null;
     }
 
     private static InvalidOperationException NoAnswer(object request, string configuration)

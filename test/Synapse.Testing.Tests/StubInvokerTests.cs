@@ -53,6 +53,27 @@ public sealed class StubInvokerTests
         Assert.True(result.IsSuccess);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvokeAsync_WithRequestWithAndWithoutResponse_KeepsBothAnswers(bool valueFirst)
+    {
+        // Arrange
+        var invoker = new StubInvoker();
+        _ = valueFirst
+            ? invoker.Returns<Both, int>(3).Succeeds<Both>()
+            : invoker.Succeeds<Both>().Returns<Both, int>(3);
+
+        // Act
+        var withResponse = await invoker.InvokeAsync<int>(new Both(), Token);
+        var withoutResponse = await invoker.InvokeAsync<Both>(new Both(), Token);
+
+        // Assert
+        Assert.True(withResponse.TryGetValue(out var value));
+        Assert.Equal(3, value);
+        Assert.True(withoutResponse.IsSuccess);
+    }
+
     [Fact]
     public async Task InvokeAsync_WithoutAnswer_ThrowsNamingTheRequestTypeAndRecordsTheRequest()
     {
@@ -94,6 +115,8 @@ public sealed class StubInvokerTests
     private sealed record Count(string Filter) : IQuery<int>;
 
     private sealed record Delete(int Id) : ICommand;
+
+    private sealed record Both : IRequest, IRequest<int>;
 
     private sealed record Watch : IStreamRequest<int>;
 }
