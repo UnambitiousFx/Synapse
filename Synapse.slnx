@@ -26,6 +26,7 @@
         <Project Path="src\Synapse\Synapse.csproj" />
         <Project Path="src\Synapse.Outbox.EntityFrameworkCore\Synapse.Outbox.EntityFrameworkCore.csproj" />
         <Project Path="src\Synapse.Outbox.AdoNet\Synapse.Outbox.AdoNet.csproj" />
+        <Project Path="src\Synapse.Outbox.DynamoDb\Synapse.Outbox.DynamoDb.csproj" />
         <Project Path="src\Synapse.FluentValidation\Synapse.FluentValidation.csproj" />
         <Project Path="src\Synapse.Authorization\Synapse.Authorization.csproj" />
         <Project Path="src\Synapse.ModelContextProtocol\Synapse.ModelContextProtocol.csproj" />
@@ -37,6 +38,7 @@
         <Project Path="test\Synapse.Tests\Synapse.Tests.csproj" />
         <Project Path="test\Synapse.Outbox.EntityFrameworkCore.Tests\Synapse.Outbox.EntityFrameworkCore.Tests.csproj" />
         <Project Path="test\Synapse.Outbox.AdoNet.Tests\Synapse.Outbox.AdoNet.Tests.csproj" />
+        <Project Path="test\Synapse.Outbox.DynamoDb.Tests\Synapse.Outbox.DynamoDb.Tests.csproj" />
         <Project Path="test\Synapse.FluentValidation.Tests\Synapse.FluentValidation.Tests.csproj" />
         <Project Path="test\Synapse.Authorization.Tests\Synapse.Authorization.Tests.csproj" />
         <Project Path="test\Synapse.ModelContextProtocol.Tests\Synapse.ModelContextProtocol.Tests.csproj" />
