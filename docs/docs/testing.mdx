@@ -1,12 +1,12 @@
 ---
 sidebar_position: 13.2
 title: Testing
-description: Unit-test classes that depend on IEmitter or IInvoker with UnambitiousFx.Synapse.Testing — a recording emitter and a stub invoker, independent of any test framework.
+description: Unit-test classes that depend on IEmitter, IInvoker or IAfterCommit with UnambitiousFx.Synapse.Testing — a recording emitter, a stub invoker and recorded after-commit actions, independent of any test framework.
 ---
 
 # Testing
 
-`UnambitiousFx.Synapse.Testing` provides test doubles for the two interfaces your classes depend on, `IEmitter` and `IInvoker`. It works with any test framework and any mocking library, or none.
+`UnambitiousFx.Synapse.Testing` provides test doubles for the interfaces your classes depend on: `IEmitter`, `IInvoker` and `IAfterCommit`. It works with any test framework and any mocking library, or none.
 
 ```bash
 dotnet add package UnambitiousFx.Synapse.Testing
@@ -100,6 +100,60 @@ No answer configured for request type 'ReserveBook'. Call Succeeds<ReserveBook>(
 
 [Streaming requests](./streaming) are not supported: `InvokeStreamAsync` throws a `NotSupportedException`.
 
+## RecordingAfterCommit
+
+It records the [after-commit actions](./transactions#run-an-action-after-the-commit) a handler registers, and runs none until the test asks for it. No transaction is needed.
+
+| Member | Purpose |
+| --- | --- |
+| `Actions` | The registered actions that have not run yet, in order. |
+| `RunAsync()` | Runs them in order, each one once. |
+
+This handler deletes a file once the transaction has committed:
+
+```csharp
+public sealed record RemoveCover(string File) : ICommand, ITransactional;
+
+public sealed class RemoveCoverHandler(ICollection<string> files, IAfterCommit afterCommit)
+    : ICommandHandler<RemoveCover>
+{
+    public ValueTask<Result> HandleAsync(RemoveCover command, CancellationToken cancellationToken = default)
+    {
+        // ... delete the row
+
+        afterCommit.Register(_ =>
+        {
+            files.Remove(command.File);
+            return ValueTask.CompletedTask;
+        });
+        return ValueTask.FromResult(Result.Success());
+    }
+}
+```
+
+The test checks that the file is still there when the handler returns, then what the action does:
+
+```csharp
+[Fact]
+public async Task Removing_a_cover_deletes_its_file_after_the_commit()
+{
+    var files = new List<string> { "dune.png" };
+    var afterCommit = new RecordingAfterCommit();
+
+    var result = await new RemoveCoverHandler(files, afterCommit).HandleAsync(new RemoveCover("dune.png"));
+
+    Assert.True(result.IsSuccess);
+    Assert.Single(files); // Registered, not run: the transaction may still roll back.
+
+    await afterCommit.RunAsync();
+    Assert.Empty(files);
+}
+```
+
+- **Rollback**: to check that a failing handler registers nothing, assert that `Actions` is empty.
+- **Exceptions**: an exception thrown by an action reaches the test, and the actions after it stay in `Actions`. A real transaction manager logs it and runs the next ones.
+- **Follow-up actions**: as in production, an action that registers another one gets an `InvalidOperationException`.
+
 ## In a service collection
 
 `ReplaceEmitterAndInvoker` replaces both registrations, before or after `AddSynapse`:
@@ -111,4 +165,8 @@ var invoker = new StubInvoker();
 services.ReplaceEmitterAndInvoker(emitter, invoker);
 ```
 
-Every scope then shares the same two instances. To test the wiring itself (handlers, behaviors, outbox), keep the real ones and call `AddSynapse` as your application does.
+Every scope then shares the same two instances.
+
+`RecordingAfterCommit` has no helper, because a container test usually keeps the real transaction manager, which runs the actions itself. To replace it anyway, before or after `AddSynapse`: `services.AddSingleton<IAfterCommit>(afterCommit)`.
+
+To test the wiring itself (handlers, behaviors, outbox), keep the real ones and call `AddSynapse` as your application does.

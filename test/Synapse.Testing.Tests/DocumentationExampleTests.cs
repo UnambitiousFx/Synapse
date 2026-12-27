@@ -8,7 +8,7 @@ using UnambitiousFx.Synapse.Abstractions;
 namespace UnambitiousFx.Synapse.Testing.Tests;
 
 /// <summary>
-///     The example of <c>docs/docs/testing.mdx</c>: keep both in sync.
+///     The examples of <c>docs/docs/testing.mdx</c>: keep both in sync.
 /// </summary>
 public sealed class DocumentationExampleTests
 {
@@ -25,6 +25,21 @@ public sealed class DocumentationExampleTests
         Assert.True(result.IsSuccess);
         var added = Assert.Single(emitter.Emitted<BookAdded>());
         Assert.Equal("Dune", added.Title);
+    }
+
+    [Fact]
+    public async Task Removing_a_cover_deletes_its_file_after_the_commit()
+    {
+        var files = new List<string> { "dune.png" };
+        var afterCommit = new RecordingAfterCommit();
+
+        var result = await new RemoveCoverHandler(files, afterCommit).HandleAsync(new RemoveCover("dune.png"));
+
+        Assert.True(result.IsSuccess);
+        Assert.Single(files); // Registered, not run: the transaction may still roll back.
+
+        await afterCommit.RunAsync();
+        Assert.Empty(files);
     }
 
     public sealed record AddBook(string Title) : ICommand;
@@ -50,6 +65,24 @@ public sealed class DocumentationExampleTests
 
             return await emitter.EmitAsync(
                 new BookAdded(command.Title, books + 1, reservation.IsSuccess), cancellationToken);
+        }
+    }
+
+    public sealed record RemoveCover(string File) : ICommand, ITransactional;
+
+    public sealed class RemoveCoverHandler(ICollection<string> files, IAfterCommit afterCommit)
+        : ICommandHandler<RemoveCover>
+    {
+        public ValueTask<Result> HandleAsync(RemoveCover command, CancellationToken cancellationToken = default)
+        {
+            // ... delete the row
+
+            afterCommit.Register(_ =>
+            {
+                files.Remove(command.File);
+                return ValueTask.CompletedTask;
+            });
+            return ValueTask.FromResult(Result.Success());
         }
     }
 }

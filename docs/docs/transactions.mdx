@@ -125,6 +125,8 @@ With `EfCoreTransactionManager`:
 With a custom manager that does not implement `IAfterCommit`, resolving `IAfterCommit` throws an
 `InvalidOperationException` that names the manager. Requests that do not inject it are not affected.
 
+To unit-test a handler that registers an action, pass it a [`RecordingAfterCommit`](./testing#recordingaftercommit).
+
 ## EF Core
 
 `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships `EfCoreTransactionManager`. Tell it which contexts
