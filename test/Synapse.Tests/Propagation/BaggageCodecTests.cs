@@ -96,6 +96,65 @@ public sealed class BaggageCodecTests
                         .Length, measured);
     }
 
+    [Theory]
+    [InlineData(BaggageLimits.MaxTotalBytes - 3, 0)]
+    [InlineData(BaggageLimits.MaxTotalBytes - 2, 1)]
+    public void Parse_AtTheByteLimit_DropsOnlyWhatDoesNotFit(int valueLength, int expectedDropped)
+    {
+        // Arrange (Given) — "k=value" plus its separator is three bytes longer than the value
+        var header = $"k={new string('a', valueLength)}";
+
+        // Act (When)
+        var entries = BaggageCodec.Parse(header, out var dropped);
+
+        // Assert (Then)
+        Assert.Equal(expectedDropped, dropped);
+        Assert.Equal(1 - expectedDropped, entries.Count);
+    }
+
+    [Fact]
+    public void Parse_WithAnInvalidKeyOrValue_DropsAndCountsThem()
+    {
+        // Arrange (Given) — a space in a key, an escaped control character in a value
+        const string header = "bad key=v,bad.value=%01,good=v";
+
+        // Act (When)
+        var entries = BaggageCodec.Parse(header, out var dropped);
+
+        // Assert (Then)
+        Assert.Equal(2, dropped);
+        Assert.Equal(new Dictionary<string, string> { ["good"] = "v" }, entries);
+    }
+
+    [Fact]
+    public void Parse_WithAPropertyOnAnEmptyValue_KeepsTheEmptyValue()
+    {
+        // Arrange (Given) / Act (When)
+        var entries = BaggageCodec.Parse("k=;property=1", out var dropped);
+
+        // Assert (Then)
+        Assert.Equal(0, dropped);
+        Assert.Equal("", entries["k"]);
+    }
+
+    [Fact]
+    public void Format_WithInvalidEntries_WritesOnlyTheValidOnes()
+    {
+        // Arrange (Given)
+        var entries = new Dictionary<string, string>
+        {
+            ["bad key"] = "v",
+            ["bad.value"] = "\u0001",
+            ["good"] = "v"
+        };
+
+        // Act (When)
+        var header = BaggageCodec.Format(entries);
+
+        // Assert (Then)
+        Assert.Equal("good=v", header);
+    }
+
     [Fact]
     public void Parse_WithAnUnparseableSegment_DropsOnlyThatSegment()
     {
