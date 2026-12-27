@@ -1,0 +1,214 @@
+---
+sidebar_position: 10.7
+title: DynamoDB Outbox Storage
+description: A transactional IEventOutboxStorage for DynamoDB that works in your existing table, without an index.
+---
+
+# DynamoDB Outbox Storage
+
+`UnambitiousFx.Synapse.Outbox.DynamoDb` is a transactional `IEventOutboxStorage` for applications that keep their data
+in DynamoDB. A stored event joins your own `TransactWriteItems`, so it is written if, and only if, your business change
+is. That is the guarantee `EmitMode.Outbox` exists for.
+
+It works in your existing table and needs no index.
+
+## Install
+
+```bash
+dotnet add package UnambitiousFx.Synapse.Outbox.DynamoDb
+```
+
+The package uses the low-level client of the AWS SDK for .NET v4 (`AWSSDK.DynamoDBv2`).
+
+## Register it
+
+Register an `IAmazonDynamoDB`, call `AddDynamoDbEventOutbox` **before** `AddSynapse`, then make it the active storage:
+
+```csharp
+services.AddSingleton<IAmazonDynamoDB>(new AmazonDynamoDBClient());
+services.AddDynamoDbEventOutbox(o => o.TableName = "bookshop");
+services.AddSynapse(cfg =>
+{
+    cfg.SetEventOutboxStorage<DynamoDbEventOutboxStorage>();
+    cfg.ConfigureOutbox(o => o.BatchSize = 100);
+    cfg.AddOutboxDispatcher();
+});
+```
+
+| Option                    | Default    | Description                                                                            |
+| ------------------------- | ---------- | -------------------------------------------------------------------------------------- |
+| `TableName`               | (required) | The table that holds the entries.                                                      |
+| `PartitionKeyName`        | `PK`       | The table's partition key, of type string.                                             |
+| `SortKeyName`             | `SK`       | The table's sort key, of type string.                                                  |
+| `PartitionPrefix`         | `OUTBOX`   | What the partition key of every entry starts with. No other item may use it.           |
+| `Shards`                  | `1`        | How many partitions the entries are spread over, up to 256. See [Shards](#shards).     |
+| `DeadLetterRetention`     | none       | How long dead-lettered entries are kept. See [Retention](#retention).                  |
+| `TimeToLiveAttributeName` | `ttl`      | The Time to Live attribute of the table, written only when a retention is set.         |
+
+## The table
+
+Any table with a partition key and a sort key of type string will do. The entries use these items:
+
+| Entry         | Partition key              | Sort key     |
+| ------------- | -------------------------- | ------------ |
+| Pending       | `OUTBOX#PENDING#{shard}`   | the entry id |
+| Dead-lettered | `OUTBOX#DEAD#{shard}`      | the entry id |
+
+Their other attributes all start with `outbox_`, so they do not end up in your indexes.
+
+:::caution Your other readers see these items
+
+In a shared table, a DynamoDB stream and anything that scans the whole table also get the outbox items: one is
+written, updated and deleted for every event. Make those consumers skip the items whose partition key starts with
+`OUTBOX#`. For a Lambda function, an event filter on the key avoids the invocations altogether.
+
+:::
+
+The package creates nothing by itself. For tests, or to give the outbox a table of its own, the options produce the
+request:
+
+```csharp
+var options = new DynamoDbOutboxOptions { TableName = "outbox" };
+await dynamoDb.CreateTableAsync(options.GetCreateTableRequest(), ct);
+```
+
+The application needs these permissions on the table: `dynamodb:Query`, `GetItem`, `PutItem`, `UpdateItem` and
+`DeleteItem`, plus `BatchWriteItem` if you call `ClearAsync`.
+
+## Store an event in your transaction
+
+Enlist the list of writes you are about to send, and emit:
+
+```csharp
+public sealed class AddBookHandler(
+    IAmazonDynamoDB dynamoDb,
+    DynamoDbOutboxTransaction outboxTransaction,
+    IEmitter emitter) : IRequestHandler<AddBook>
+{
+    public async ValueTask<Result> HandleAsync(AddBook command, CancellationToken ct = default)
+    {
+        var items = new List<TransactWriteItem> { PutBook(command) };
+
+        using (outboxTransaction.Enlist(items))
+        {
+            var emitted = await emitter.EmitAsync(new BookAdded(command.Title), EmitMode.Outbox, ct);
+            if (emitted.IsFailure)
+            {
+                return emitted;
+            }
+        }
+
+        // the book and its event are written together
+        await dynamoDb.TransactWriteItemsAsync(new TransactWriteItemsRequest { TransactItems = items }, ct);
+        return Result.Success();
+    }
+}
+```
+
+Inside the `using` block, emitting only adds a write to `items`. Nothing is stored until you send the transaction, and
+nothing is stored if it fails. End the block before sending: an event added to a list that has already been sent would
+be lost.
+
+Outside such a block, each event is written on its own, immediately. It is durable, but not atomic with your change.
+
+The [background dispatcher](./outbox#dispatch-in-the-background) finds the event at its next poll. To dispatch it right
+away, call `IOutboxCommit.CommitAsync` after the transaction: the entries are read with strong consistency, so it sees
+the event that was just written.
+
+[`OutboxDiscardOnFailureBehavior`](./outbox#discard-the-events-of-a-failed-request) only takes back the events written
+on their own. For the others, your transaction decides.
+
+### Limits
+
+DynamoDB accepts at most 100 items and 4 MB per transaction, events included, and rejects the whole transaction beyond
+that. An event and its headers cannot exceed 380 KB: storing a larger one returns a failure. Keep large content
+elsewhere and emit a reference to it.
+
+## Multiple instances
+
+`DynamoDbEventOutboxStorage` implements `IClaimableOutboxStorage` with conditional writes, so several instances can run
+the dispatcher against one table. An instance whose lease ran out cannot reschedule or dead-letter an entry that another
+one has taken over since. Leases compare the clocks of your instances, so keep those synchronized. See
+[Running several instances](./outbox#running-several-instances).
+
+Set a `BatchSize` in `ConfigureOutbox`. DynamoDB has no batched conditional update, so claiming takes one request per
+entry.
+
+Entries are dispatched oldest first, but not in a strict order: one that fails is overtaken by the next ones.
+
+### Shards
+
+DynamoDB accepts 1,000 write units per second on a partition. An event of up to 1 KB consumes about four of them, from
+its transaction to its deletion, so one shard sustains around 250 events per second. A larger event consumes
+proportionally more.
+
+You can raise `Shards` at any time: each entry carries its own shard. During the deployment, instances that still run
+with the old value do not see the new shards, so their events wait for an updated instance. Before lowering it, let the
+outbox drain, because the entries of a removed shard are no longer read, counted or cleared.
+
+## Cost
+
+- **Polling:** each poll queries every shard, for at least one read unit per shard.
+- **Waiting entries:** an entry waiting for a retry, or claimed by another instance, is read again by every poll. This
+  only matters when thousands of entries are waiting.
+- **Health check:** DynamoDB has no cheaper count than reading the entries. The
+  [health check](./observability#outbox-health-check) reads the pending entries twice: with 5,000 pending entries of
+  1 KB, it consumes about 1,250 read units.
+
+## Retention
+
+A processed entry is deleted. A dead-lettered one is kept until you remove it, unless you set `DeadLetterRetention` and
+enable [Time to Live](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/TTL.html) on the table for
+`TimeToLiveAttributeName`. DynamoDB can take a few days to delete an expired item. In the meantime, the storage leaves
+it out of the dead-letter list and count.
+
+## Native AOT
+
+The package is compatible with Native AOT, provided you add the
+[JSON metadata of your events](./outbox#json-metadata-and-native-aot).
+
+## Limitations
+
+- Global tables are not supported. With multi-Region strong consistency, DynamoDB rejects transactions. With eventual
+  consistency, two Regions can dispatch the same event.
+- Writes made with `DynamoDBContext` or the document model cannot share a transaction with an event. Convert the item
+  with `ToAttributeMap()` and send it with the low-level client.
+- On .NET 8 and .NET 9, a dependency of the AWS SDK (`System.IO.Hashing`) emits a build warning about the target
+  framework.
+
+### Entries that cannot be read
+
+An entry is unreadable when its name matches no event, or when its payload or headers do not deserialize. It does not
+hold back the others: it goes straight to the dead-letter queue, without retries, and the batch is filled with the next
+entries.
+
+To find these entries:
+
+- the reason is stored in `outbox_error` and logged as an error when the entry is dead-lettered;
+- `GetDeadLetterCountAsync`, and so the health check, counts them;
+- `GetDeadLetterEventsAsync` leaves them out, because there is no event to return, and logs a warning for each one.
+
+Name your events with [`[EventName]`](./outbox#event-names), so that renaming a class does not make its pending entries
+unreadable. While old and new instances run side by side, an old one dead-letters an event name it does not know: deploy
+a new event type everywhere before you start emitting it.
+
+### Requeue an entry
+
+Fix the cause first. Then, in one transaction, delete the dead-lettered item and put it back with these changes:
+
+- its partition key becomes `OUTBOX#PENDING#{shard}`, with the same shard and the same sort key;
+- `outbox_visible_at` is the number `0`, and `outbox_attempts` too;
+- `outbox_error` and the Time to Live attribute are removed.
+
+## DynamoDB Streams
+
+This storage polls the table. If your application has no permanent process, or needs a delay well under a second, a
+DynamoDB stream can replace the polling: have the function it triggers call `IOutboxCommit.CommitAsync`. The table
+stays the source of truth, so also schedule a regular call, which picks up retries and expired leases.
+
+## See also
+
+- [Outbox Pattern](./outbox): the general outbox contract, retries, dead-lettering, the background dispatcher and the
+  health check.
+- [ADO.NET Outbox Storage](./outbox-adonet) and [EF Core Outbox Storage](./outbox-entityframeworkcore): the same
+  guarantees for relational databases.

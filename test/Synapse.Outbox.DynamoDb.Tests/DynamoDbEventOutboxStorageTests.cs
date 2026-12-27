@@ -680,7 +680,8 @@ public sealed class DynamoDbEventOutboxStorageTests
         // Arrange (Given) — an exception from the serializer means a configuration error
         await using var table = await TestTable.CreateAsync(Token);
         await table.CreateStorage().AddAsync(new OutboxTestEvent("kept"), NoHeaders, Token);
-        var broken = new DynamoDbEventOutboxStorage(table.Client, table.Options, new BrokenSerializer());
+        var broken = new DynamoDbEventOutboxStorage(table.Client, new DynamoDbOutboxTransaction(),
+            table.Options, new BrokenSerializer());
 
         // Act (When)
         var act = async () => await broken.ClaimPendingEventsAsync(null, Lease, Token);

@@ -2,9 +2,6 @@
 
     <PropertyGroup>
         <TargetFrameworks>$(LibraryTargetFrameworks)</TargetFrameworks>
-        <!-- Not published until writes can join the application's own transaction. -->
-        <IsPackable>false</IsPackable>
-        <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
     </PropertyGroup>
 
     <ItemGroup>

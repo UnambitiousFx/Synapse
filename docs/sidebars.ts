@@ -27,6 +27,7 @@ const sidebars: SidebarsConfig = {
         'outbox',
         'outbox-entityframeworkcore',
         'outbox-adonet',
+        'outbox-dynamodb',
         'aspnetcore',
         'model-context-protocol',
         'source-generator',

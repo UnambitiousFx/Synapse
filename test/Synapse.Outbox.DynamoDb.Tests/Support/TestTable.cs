@@ -45,9 +45,11 @@ public sealed class TestTable : IAsyncDisposable
         return new TestTable(client, options);
     }
 
-    public DynamoDbEventOutboxStorage CreateStorage(ILogger<DynamoDbEventOutboxStorage>? logger = null)
+    public DynamoDbEventOutboxStorage CreateStorage(ILogger<DynamoDbEventOutboxStorage>? logger = null,
+        DynamoDbOutboxTransaction? transaction = null)
     {
-        return new DynamoDbEventOutboxStorage(Client, Options, OutboxEventSerializer.Default, logger);
+        return new DynamoDbEventOutboxStorage(Client, transaction ?? new DynamoDbOutboxTransaction(), Options,
+            OutboxEventSerializer.Default, logger);
     }
 
     /// <summary>Reads every item of the table, whatever its partition.</summary>
