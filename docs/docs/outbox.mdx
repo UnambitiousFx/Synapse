@@ -198,6 +198,68 @@ Things to know:
 - Events already dispatched by an explicit `CommitAsync` inside the failed handler cannot be taken back.
 - It only applies to a storage that implements `IDiscardableOutboxStorage`, which the in-memory one does. With a transactional storage the database rollback already removes the entry, so the behavior does nothing.
 
+## Event names
+
+A persistent storage records which event each entry holds. By default it stores the assembly-qualified CLR name, so
+renaming or moving the class leaves pending entries that can no longer be read. Give the event a stable name instead:
+
+```csharp
+[EventName("catalog.book-added")]
+public sealed record BookAdded(string Title) : IEvent;
+```
+
+- The name replaces the CLR name in the entries stored from then on. Entries already stored under the CLR name stay
+  readable.
+- It applies to the events registered with `AddSynapse`: those covered by a generated `RegisterGroup`, and those
+  with a handler. Only these can be dispatched from the outbox. An event that is not registered is stored under its
+  CLR name.
+- Names and aliases must be unique. The generator reports a duplicate as [`MDG020`](./source-generator#diagnostics).
+  When no single project sees both events, `AddSynapse` throws an `InvalidOperationException` that names them.
+
+### Rename an event
+
+`[EventAlias]` declares another name under which entries can be read. It is never written, and can be repeated:
+
+```csharp
+[EventName("catalog.title-added")]
+[EventAlias("catalog.book-added")]              // its previous stable name
+[EventAlias("Shop.BookAdded, Shop.Catalog")]    // its CLR name, before the class was renamed or moved
+public sealed record TitleAdded(string Title) : IEvent;
+```
+
+For a CLR name, give the full type name and the assembly name. The version is ignored. Keep an alias as long as
+entries, dead-lettered ones included, may carry that name.
+
+### Name an event that is already in use
+
+:::caution Rolling deployments
+
+An instance that does not know a name [dead-letters](./outbox-entityframeworkcore#rows-that-cannot-be-read) the
+entry. While old and new instances run side by side, a new name must be readable everywhere before anything writes it.
+
+:::
+
+Do it in two releases:
+
+1. Add the future name as an alias. Every instance learns to read it, and still writes the current one.
+
+   ```csharp
+   [EventAlias("catalog.book-added")]
+   public sealed record BookAdded(string Title) : IEvent;
+   ```
+
+2. Once every instance runs that release, turn the alias into the name.
+
+   ```csharp
+   [EventName("catalog.book-added")]
+   public sealed record BookAdded(string Title) : IEvent;
+   ```
+
+Changing a stable name takes the same two releases, with the old name kept as an alias in the second one. Renaming or
+moving a class that has no stable name also changes what is written, so give it a name first.
+
+You can set `[EventName]` directly when no other version is running during the upgrade, or when the event is new.
+
 ## Replace the storage for production
 
 The built-in `InMemoryEventOutboxStorage` is suitable for testing and simple scenarios. For production, replace it with a persistent implementation. `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships a ready-made, transactional one — see [EF Core outbox storage](./outbox-entityframeworkcore) for installation, the multi-`DbContext` (modular monolith) transaction-sharing pattern, and migrations. Without EF Core, `UnambitiousFx.Synapse.Outbox.AdoNet` does the same over plain ADO.NET for PostgreSQL and SQL Server — see [ADO.NET outbox storage](./outbox-adonet). With EF Core, in short:
@@ -210,6 +272,31 @@ services.AddSynapse(cfg =>
     cfg.SetEventOutboxStorage<EfCoreEventOutboxStorage<OutboxDbContext>>();
 });
 ```
+
+### Write your own storage
+
+A storage does not have to choose a format. Inject `IOutboxEventSerializer`, which `AddSynapse` registers, and use
+`OutboxHeaders` if you store the headers as text:
+
+```csharp
+// Store
+var (name, payload) = serializer.Serialize(@event);
+var headersJson = OutboxHeaders.Serialize(headers);
+
+// Read back
+if (serializer.Deserialize(row.Name, row.Payload).TryGet(out var @event, out var failure))
+{
+    entries.Add(new OutboxEntry(row.Id, @event, OutboxHeaders.Deserialize(row.Headers)));
+}
+else
+{
+    // Dead-letter this row with failure.Message, and carry on with the others.
+}
+```
+
+A failure concerns one row. An exception thrown by `Deserialize` concerns all of them, a configuration error for example:
+let it propagate, so that the rows stay pending. `OutboxHeaders.Deserialize` throws a `JsonException` on malformed
+headers, which concerns that row only.
 
 ## Health check
 

@@ -189,6 +189,12 @@ The generator itself also reports two errors about [behavior ordering](./pipelin
 
 What depends on a runtime `Order` (the stage a behavior without a declared stage falls in) is checked at startup by `ValidateSynapse()` instead (`SYN005`, `SYN006`).
 
+It also reports an error about [outbox event names](./outbox#event-names):
+
+| ID | When it fires | Fix |
+|---|---|---|
+| `MDG020` | Several events, in this assembly or the ones it references, use the same name in `[EventName]` or `[EventAlias]`. Reported on each declaration. Events that no single project sees together are checked by `AddSynapse`, which throws. | Change one of the names. |
+
 Disable a rule per project or per folder with an `.editorconfig` entry:
 
 ```ini

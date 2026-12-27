@@ -34,6 +34,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
 {
     private readonly TContext _context;
     private readonly ILogger _logger;
+    private readonly IOutboxEventSerializer _serializer;
 
     // Maps an event instance (by reference) to every outbox row this storage instance created for it.
     // A list rather than a single id because the same event reference can legitimately be added more
@@ -59,9 +60,27 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// <param name="context">The EF Core context that owns the outbox table.</param>
     /// <param name="logger">Logs the rows that cannot be read.</param>
     public EfCoreEventOutboxStorage(TContext context, ILogger<EfCoreEventOutboxStorage<TContext>> logger)
+        : this(context, logger, OutboxEventSerializer.Default)
+    {
+    }
+
+    /// <summary>
+    ///     Initializes the storage with the <see cref="DbContext" /> whose transaction outbox writes
+    ///     enlist in, a logger that reports the rows it cannot read, and the serializer of the events.
+    /// </summary>
+    /// <param name="context">The EF Core context that owns the outbox table.</param>
+    /// <param name="logger">Logs the rows that cannot be read.</param>
+    /// <param name="serializer">
+    ///     Converts events to and from their stored form. The other constructors use
+    ///     <see cref="OutboxEventSerializer.Default" />, which ignores <see cref="EventNameAttribute" />.
+    /// </param>
+    public EfCoreEventOutboxStorage(TContext context,
+        ILogger<EfCoreEventOutboxStorage<TContext>> logger,
+        IOutboxEventSerializer serializer)
     {
         _context = context;
         _logger = logger;
+        _serializer = serializer;
     }
 
     /// <inheritdoc />
@@ -70,12 +89,13 @@ public sealed class EfCoreEventOutboxStorage<TContext>
         CancellationToken cancellationToken = default)
         where TEvent : class, IEvent
     {
+        var (name, payload) = _serializer.Serialize(@event);
         var entity = new OutboxEntity
         {
             Id = Guid.NewGuid(),
-            EventType = typeof(TEvent).AssemblyQualifiedName!,
-            Payload = JsonSerializer.Serialize(@event, typeof(TEvent)),
-            Headers = JsonSerializer.Serialize(headers),
+            EventType = name,
+            Payload = payload,
+            Headers = OutboxHeaders.Serialize(headers),
             CreatedAt = DateTimeOffset.UtcNow
         };
 
@@ -103,11 +123,11 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// <inheritdoc />
     /// <remarks>
     ///     <para>
-    ///         Each entry's event is rehydrated from its stored assembly-qualified type name. A row that cannot be
-    ///         read (its type was renamed, moved or deleted, is not an <see cref="IEvent" />, or its payload or
-    ///         headers do not deserialize) is moved to the dead-letter queue with the reason and logged as an error;
+    ///         Each entry's event is rehydrated by the <see cref="IOutboxEventSerializer" />. A row that cannot be
+    ///         read (its name is unknown, its type is not an <see cref="IEvent" />, or its payload or headers do not
+    ///         deserialize) is moved to the dead-letter queue with the reason and logged as an error;
     ///         the other entries are returned. Such a row is not retried, so an instance that does not know an event
-    ///         type yet, during a rolling deployment, dead-letters it until an operator requeues it.
+    ///         name yet, during a rolling deployment, dead-letters it until an operator requeues it.
     ///     </para>
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetPendingEventsAsync(
@@ -496,47 +516,24 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     ///     Rehydrates a stored row, or returns <see langword="null" /> and why when its content cannot be read.
     /// </summary>
     /// <remarks>
-    ///     Works only on values already fetched, so nothing caught here can be a database error. The exceptions are
-    ///     not listed one by one because the event's own constructor or converter can throw anything.
+    ///     Works only on values already fetched, so nothing here can be a database error.
     /// </remarks>
-    private static OutboxEntry? TryReadEntry(OutboxEntity entity, out string reason)
+    private OutboxEntry? TryReadEntry(OutboxEntity entity, out string reason)
     {
-        reason = $"Event type '{entity.EventType}' could not be resolved";
+        reason = string.Empty;
+        if (!_serializer.Deserialize(entity.EventType, entity.Payload).TryGet(out var @event, out var failure))
+        {
+            reason = failure.Message;
+            return null;
+        }
+
         try
         {
-            var type = Type.GetType(entity.EventType, throwOnError: true)!;
-            if (!typeof(IEvent).IsAssignableFrom(type))
-            {
-                reason = $"Event type '{entity.EventType}' does not implement {nameof(IEvent)}";
-                return null;
-            }
-
-            reason = $"The payload could not be deserialized as '{type.FullName}'";
-            if (JsonSerializer.Deserialize(entity.Payload, type) is not IEvent @event)
-            {
-                reason += ": it is a JSON null";
-                return null;
-            }
-
-            reason = "The headers could not be deserialized";
-            var deserializedHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(entity.Headers);
-
-            // System.Text.Json does not round-trip a dictionary's comparer; headers are looked up
-            // case-insensitively everywhere else, so rebuild them that way.
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (deserializedHeaders is not null)
-            {
-                foreach (var (key, value) in deserializedHeaders)
-                {
-                    headers[key] = value;
-                }
-            }
-
-            return new OutboxEntry(entity.Id, @event, headers);
+            return new OutboxEntry(entity.Id, @event, OutboxHeaders.Deserialize(entity.Headers));
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        catch (JsonException ex)
         {
-            reason += $": {ex.Message}";
+            reason = $"The headers could not be deserialized: {ex.Message}";
             return null;
         }
     }

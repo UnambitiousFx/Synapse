@@ -451,6 +451,8 @@ public class SynapseGenerator : IIncrementalGenerator
                 validatorList.Add(validator);
             }
 
+            EventNameAnalysis.Report(ctx, eventInfo.Names);
+
             // Report event-type diagnostics alongside the RegisterGroup output (dispatcher registration
             // is now folded into RegisterGroup; no separate file is generated).
             if (eventInfo.EventTypes.Length == 0)
@@ -1237,14 +1239,16 @@ public class SynapseGenerator : IIncrementalGenerator
 
         if (iEventSymbol == null)
         {
-            return new EventInfo(ImmutableArray<string>.Empty, ImmutableArray<string>.Empty);
+            return new EventInfo(ImmutableArray<string>.Empty, ImmutableArray<string>.Empty,
+                ImmutableArray<EventNameDetail>.Empty);
         }
 
         // Iterate through all named types in the compilation
         var visitor = new EventInfoSymbolVisitor(compilation, iEventSymbol, iEventHandlerSymbol, eventTypes, handlerTypes);
         visitor.Visit(compilation.GlobalNamespace);
 
-        return new EventInfo(eventTypes.ToImmutableArray(), handlerTypes.ToImmutableArray());
+        return new EventInfo(eventTypes.ToImmutableArray(), handlerTypes.ToImmutableArray(),
+            visitor.Names.ToImmutable());
     }
 
     /// <summary>
@@ -1455,6 +1459,8 @@ public class SynapseGenerator : IIncrementalGenerator
     private class EventInfoSymbolVisitor : SymbolVisitor
     {
         private readonly Compilation _compilation;
+        private readonly INamedTypeSymbol? _eventAliasSymbol;
+        private readonly INamedTypeSymbol? _eventNameSymbol;
         private readonly HashSet<string> _eventTypes;
         private readonly HashSet<string> _handlerTypes;
         private readonly INamedTypeSymbol? _iEventHandlerSymbol;
@@ -1472,7 +1478,12 @@ public class SynapseGenerator : IIncrementalGenerator
             _iEventHandlerSymbol = iEventHandlerSymbol;
             _eventTypes = eventTypes;
             _handlerTypes = handlerTypes;
+            _eventNameSymbol = compilation.GetTypeByMetadataName($"{AbstractionsNamespace}.EventNameAttribute");
+            _eventAliasSymbol = compilation.GetTypeByMetadataName($"{AbstractionsNamespace}.EventAliasAttribute");
         }
+
+        public ImmutableArray<EventNameDetail>.Builder Names { get; } =
+            ImmutableArray.CreateBuilder<EventNameDetail>();
 
         public override void VisitNamespace(INamespaceSymbol symbol)
         {
@@ -1497,7 +1508,9 @@ public class SynapseGenerator : IIncrementalGenerator
             // Check if this type implements IEvent
             if (canEmit && ImplementsIEvent(symbol) && IsAccessible(symbol))
             {
-                _eventTypes.Add(ToEmitName(symbol));
+                var eventType = ToEmitName(symbol);
+                _eventTypes.Add(eventType);
+                CollectNames(symbol, eventType);
             }
 
             // Check if this type implements IEventHandler<T>
@@ -1510,6 +1523,22 @@ public class SynapseGenerator : IIncrementalGenerator
             foreach (var nestedType in symbol.GetTypeMembers())
             {
                 nestedType.Accept(this);
+            }
+        }
+
+        private void CollectNames(INamedTypeSymbol symbol, string eventType)
+        {
+            foreach (var attribute in symbol.GetAttributes())
+            {
+                if ((SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, _eventNameSymbol) ||
+                     SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, _eventAliasSymbol)) &&
+                    attribute.ConstructorArguments.Length == 1 && attribute.ConstructorArguments[0].Value is string name)
+                {
+                    var syntax = attribute.ApplicationSyntaxReference;
+                    Names.Add(new EventNameDetail(name, eventType, syntax is null
+                        ? null
+                        : LocationInfo.CreateFrom(Location.Create(syntax.SyntaxTree, syntax.Span))));
+                }
             }
         }
 

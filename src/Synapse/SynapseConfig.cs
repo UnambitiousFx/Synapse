@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
 using UnambitiousFx.Synapse.Contexts;
@@ -563,6 +564,7 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
         }
 
         ApplyInMemoryOutboxProductionWarning();
+        ApplyOutboxEventSerializer();
 
         if (_outboxDispatcherConfigure is not null)
         {
@@ -610,6 +612,25 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
             Merge(_voidRequestDispatchers, opts.VoidRequestDispatchers);
             Merge(_streamRequestDispatchers, opts.StreamRequestDispatchers);
         });
+    }
+
+    private void ApplyOutboxEventSerializer()
+    {
+        var types = services.FirstOrDefault(d => d.ServiceType == typeof(OutboxEventTypes))?.ImplementationInstance
+            as OutboxEventTypes;
+        if (types is null)
+        {
+            types = [];
+            services.AddSingleton(types);
+        }
+
+        types.UnionWith(_eventDispatchers.Keys);
+
+        // Built only for its check of duplicate names, which must stop the start-up rather than the first event stored.
+        _ = new OutboxEventSerializer(types);
+
+        services.TryAddSingleton<IOutboxEventSerializer>(sp => new OutboxEventSerializer(
+            sp.GetRequiredService<IOptions<EventDispatcherOptions>>().Value.Dispatchers.Keys));
     }
 
     // Two AddSynapse calls can know the same type: a generated RegisterGroup also covers the events of the assemblies

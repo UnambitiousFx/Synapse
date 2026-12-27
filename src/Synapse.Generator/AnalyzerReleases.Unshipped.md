@@ -12,3 +12,4 @@ SYN104 | Synapse.Analyzers | Warning | UnattributedHandlerAnalyzer
 SYN105 | Synapse.Analyzers | Warning | GlobalBehaviorRegisterGroupAnalyzer
 MDG018 | Synapse.Generator | Error | BehaviorOrderingAnalysis
 MDG019 | Synapse.Generator | Error | BehaviorOrderingAnalysis
+MDG020 | Synapse.Generator | Error | EventNameAnalysis
