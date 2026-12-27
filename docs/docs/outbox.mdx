@@ -106,7 +106,8 @@ and retried at the next interval. Retry, dead-letter and batch settings are the 
 ### Running several instances
 
 Before dispatching, entries are **claimed** from a storage that implements `IClaimableOutboxStorage`,
-as the in-memory, [EF Core](./outbox-entityframeworkcore) and [ADO.NET](./outbox-adonet) storages do. A claimed entry is hidden from
+as the in-memory, [EF Core](./outbox-entityframeworkcore), [ADO.NET](./outbox-adonet) and
+[DynamoDB](./outbox-dynamodb) storages do. A claimed entry is hidden from
 every other claimer, so several instances of your application, and `CommitAsync` calls running alongside
 the dispatcher, never hand the same entry out twice. `CommitAsync` claims too.
 
@@ -286,12 +287,13 @@ services.AddSynapse(cfg =>
 - A closed generic event such as `Changed<Order>` is not listed by the generated `RegisterGroup`. Under Native AOT, it
   can be read only if a handler is registered for it.
 
-The [ADO.NET storage](./outbox-adonet#native-aot) is compatible with Native AOT, the
+The [ADO.NET](./outbox-adonet#native-aot) and [DynamoDB](./outbox-dynamodb#native-aot) storages are compatible with
+Native AOT, the
 [EF Core storage](./outbox-entityframeworkcore#native-aot) is not.
 
 ## Replace the storage for production
 
-The built-in `InMemoryEventOutboxStorage` is suitable for testing and simple scenarios. For production, replace it with a persistent implementation. `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships a ready-made, transactional one — see [EF Core outbox storage](./outbox-entityframeworkcore) for installation, the multi-`DbContext` (modular monolith) transaction-sharing pattern, and migrations. Without EF Core, `UnambitiousFx.Synapse.Outbox.AdoNet` does the same over plain ADO.NET for PostgreSQL and SQL Server — see [ADO.NET outbox storage](./outbox-adonet). With EF Core, in short:
+The built-in `InMemoryEventOutboxStorage` is suitable for testing and simple scenarios. For production, replace it with a persistent implementation. `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships a ready-made, transactional one — see [EF Core outbox storage](./outbox-entityframeworkcore) for installation, the multi-`DbContext` (modular monolith) transaction-sharing pattern, and migrations. Without EF Core, `UnambitiousFx.Synapse.Outbox.AdoNet` does the same over plain ADO.NET for PostgreSQL and SQL Server — see [ADO.NET outbox storage](./outbox-adonet). For DynamoDB, use `UnambitiousFx.Synapse.Outbox.DynamoDb` — see [DynamoDB outbox storage](./outbox-dynamodb). With EF Core, in short:
 
 ```csharp
 services.AddDbContext<OutboxDbContext>(o => o.UseNpgsql(connectionString));

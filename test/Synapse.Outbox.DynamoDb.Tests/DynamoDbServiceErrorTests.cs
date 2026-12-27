@@ -24,7 +24,8 @@ public sealed class DynamoDbServiceErrorTests
 
     public DynamoDbServiceErrorTests()
     {
-        _storage = new DynamoDbEventOutboxStorage(_client, Options, OutboxEventSerializer.Default, _logger);
+        _storage = new DynamoDbEventOutboxStorage(_client, new DynamoDbOutboxTransaction(), Options,
+            OutboxEventSerializer.Default, _logger);
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;

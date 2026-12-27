@@ -145,6 +145,17 @@ jobs:
           --coverage --coverage-output-format cobertura
           --results-directory ./test-results
 
+      - name: Publish the DynamoDB outbox Native AOT smoke app
+        run: >
+          dotnet publish examples/DynamoDbOutboxAot/DynamoDbOutboxAot.csproj
+          --configuration Release
+          --runtime linux-x64
+          --self-contained
+          --output artifacts/dynamodb-outbox-aot
+
+      - name: Run the DynamoDB outbox Native AOT smoke app
+        run: artifacts/dynamodb-outbox-aot/UnambitiousFx.Examples.DynamoDbOutboxAot "$SYNAPSE_TEST_DYNAMODB"
+
       # The main matrix skips these tests for lack of databases, so this is the only run that covers the
       # ADO.NET and DynamoDB storages; Codecov merges this upload with the matrix's for the same commit.
       - name: Upload coverage reports to Codecov

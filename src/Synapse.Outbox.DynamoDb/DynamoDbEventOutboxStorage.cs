@@ -52,22 +52,26 @@ public sealed class DynamoDbEventOutboxStorage : IEventOutboxStorage, IDiscardab
     private readonly DynamoDbOutboxOptions _options;
     private readonly IOutboxEventSerializer _serializer;
 
-    // Maps an event instance (by reference) to every entry this storage instance created for it, for DiscardAsync.
+    // Maps an event instance (by reference) to every entry this storage instance wrote for it, for DiscardAsync.
     private readonly Dictionary<IEvent, List<Guid>> _storedByReference = new(ReferenceEqualityComparer.Instance);
+    private readonly DynamoDbOutboxTransaction _transaction;
 
     /// <summary>
     ///     Initializes the storage.
     /// </summary>
     /// <param name="client">Sends the requests.</param>
+    /// <param name="transaction">The scope's transaction, which <see cref="AddAsync{TEvent}" /> joins when enlisted.</param>
     /// <param name="options">The table and the location of the entries in it.</param>
     /// <param name="serializer">Converts events to and from their stored form.</param>
     /// <param name="logger">Logs the entries that cannot be read. Optional.</param>
     public DynamoDbEventOutboxStorage(IAmazonDynamoDB client,
+        DynamoDbOutboxTransaction transaction,
         DynamoDbOutboxOptions options,
         IOutboxEventSerializer serializer,
         ILogger<DynamoDbEventOutboxStorage>? logger = null)
     {
         _client = client;
+        _transaction = transaction;
         _options = options;
         _serializer = serializer;
         _logger = logger ?? NullLogger<DynamoDbEventOutboxStorage>.Instance;
@@ -75,7 +79,9 @@ public sealed class DynamoDbEventOutboxStorage : IEventOutboxStorage, IDiscardab
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Fails when the event and its headers exceed 380 KB, because DynamoDB limits an item to 400 KB.
+    ///     While a list is enlisted in the scope's <see cref="DynamoDbOutboxTransaction" />, the write is added to it and
+    ///     success only means that; otherwise the entry is written at once. Fails when the event and its headers exceed
+    ///     380 KB, because DynamoDB limits an item to 400 KB.
     /// </remarks>
     public async ValueTask<Result> AddAsync<TEvent>(TEvent @event,
         IReadOnlyDictionary<string, string> headers,
@@ -103,6 +109,13 @@ public sealed class DynamoDbEventOutboxStorage : IEventOutboxStorage, IDiscardab
         };
         item[OutboxAttributes.Attempts] = Number(0);
         item[OutboxAttributes.VisibleAt] = Number(0);
+
+        // Not remembered for DiscardAsync: whether the entry exists is up to the application's transaction alone.
+        if (_transaction.Current is { } items)
+        {
+            items.Add(new TransactWriteItem { Put = new Put { TableName = _options.TableName, Item = item } });
+            return Result.Success();
+        }
 
         try
         {
@@ -392,7 +405,8 @@ public sealed class DynamoDbEventOutboxStorage : IEventOutboxStorage, IDiscardab
 
     /// <inheritdoc />
     /// <remarks>
-    ///     An entry that is being dispatched is left alone.
+    ///     Only takes back entries written on their own, outside an enlisted transaction. An entry that is being
+    ///     dispatched is left alone.
     /// </remarks>
     public async ValueTask<Result> DiscardAsync(IReadOnlyCollection<IEvent> events,
         CancellationToken cancellationToken = default)

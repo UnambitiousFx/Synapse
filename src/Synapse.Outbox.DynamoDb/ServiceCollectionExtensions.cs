@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace UnambitiousFx.Synapse.Outbox.DynamoDb;
 
@@ -9,7 +10,7 @@ namespace UnambitiousFx.Synapse.Outbox.DynamoDb;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    ///     Registers <see cref="DynamoDbEventOutboxStorage" /> Scoped. Call
+    ///     Registers <see cref="DynamoDbEventOutboxStorage" /> and <see cref="DynamoDbOutboxTransaction" /> Scoped. Call
     ///     <c>ISynapseConfig.SetEventOutboxStorage&lt;DynamoDbEventOutboxStorage&gt;()</c> inside <c>AddSynapse</c> to
     ///     make it the active outbox storage.
     /// </summary>
@@ -35,6 +36,7 @@ public static class ServiceCollectionExtensions
         options.Validate();
 
         services.AddSingleton(options);
+        services.TryAddScoped<DynamoDbOutboxTransaction>();
         services.AddScoped<DynamoDbEventOutboxStorage>();
         return services;
     }
