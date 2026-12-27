@@ -21,7 +21,9 @@ public enum DatabaseEngine
 /// </remarks>
 public sealed class TestDatabase : IAsyncDisposable
 {
-    private const string Schema = "synapse_tests";
+    // One per target framework: their test processes run at the same time, and neither engine makes "create the schema
+    // if it does not exist" safe against that.
+    private static readonly string Schema = $"synapse_tests_net{Environment.Version.Major}";
 
     private TestDatabase(DatabaseEngine engine, DbDataSource dataSource, AdoNetOutboxOptions options)
     {
