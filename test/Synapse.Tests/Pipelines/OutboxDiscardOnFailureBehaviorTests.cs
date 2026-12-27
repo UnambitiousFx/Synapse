@@ -54,6 +54,48 @@ public sealed class OutboxDiscardOnFailureBehaviorTests
     }
 
     [Fact]
+    public async Task InvokeAsync_WhenCommandWithoutResponseThrows_DiscardsItsEventAndRethrows()
+    {
+        // Arrange (Given)
+        var recorder = new EventRecorder();
+        await using var provider = BuildProvider(recorder,
+            cfg => cfg.RegisterOutboxDiscardOnFailure<ThrowingVoidCommand>());
+
+        // Act (When)
+        var exception = await Record.ExceptionAsync(() => Invoke(provider, new ThrowingVoidCommand("thrown-command")));
+        await Invoke(provider, new CommitCommand());
+
+        // Assert (Then)
+        Assert.IsType<InvalidOperationException>(exception);
+        Assert.Empty(recorder.Dispatched);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvokeAsync_CommandWithResponse_DiscardsItsEventOnlyWhenItFails(bool fails)
+    {
+        // Arrange (Given)
+        var recorder = new EventRecorder();
+        await using var provider = BuildProvider(recorder,
+            cfg => cfg.RegisterOutboxDiscardOnFailure<CommandWithResponse, int>());
+
+        // Act (When)
+        Result<int> result;
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            result = await scope.ServiceProvider.GetRequiredService<IInvoker>()
+                .InvokeAsync(new CommandWithResponse("event", fails), TestContext.Current.CancellationToken);
+        }
+
+        await Invoke(provider, new CommitCommand());
+
+        // Assert (Then)
+        Assert.Equal(fails, result.IsFailure);
+        Assert.Equal(fails ? [] : ["event"], recorder.Dispatched);
+    }
+
+    [Fact]
     public async Task InvokeAsync_WhenCommandSucceeds_KeepsItsEventForALaterCommit()
     {
         // Arrange (Given)
@@ -113,6 +155,8 @@ public sealed class OutboxDiscardOnFailureBehaviorTests
         {
             cfg.RegisterRequestHandler<FailingCommandHandler, FailingCommand>();
             cfg.RegisterRequestHandler<ThrowingCommandHandler, ThrowingCommand, int>();
+            cfg.RegisterRequestHandler<ThrowingVoidCommandHandler, ThrowingVoidCommand>();
+            cfg.RegisterRequestHandler<CommandWithResponseHandler, CommandWithResponse, int>();
             cfg.RegisterRequestHandler<EmittingCommandHandler, EmittingCommand>();
             cfg.RegisterRequestHandler<CommitCommandHandler, CommitCommand>();
             cfg.RegisterEventHandler<RecordingEventHandler, EventExample>();
@@ -164,6 +208,30 @@ public sealed class OutboxDiscardOnFailureBehaviorTests
         {
             await emitter.EmitAsync(new EventExample(request.EventName), EmitMode.Outbox, cancellationToken);
             throw new InvalidOperationException("the command threw after emitting");
+        }
+    }
+
+    private sealed record ThrowingVoidCommand(string EventName) : IRequest;
+
+    private sealed class ThrowingVoidCommandHandler(IEmitter emitter) : IRequestHandler<ThrowingVoidCommand>
+    {
+        public async ValueTask<Result> HandleAsync(ThrowingVoidCommand request,
+            CancellationToken cancellationToken = default)
+        {
+            await emitter.EmitAsync(new EventExample(request.EventName), EmitMode.Outbox, cancellationToken);
+            throw new InvalidOperationException("the command threw after emitting");
+        }
+    }
+
+    private sealed record CommandWithResponse(string EventName, bool Fails) : IRequest<int>;
+
+    private sealed class CommandWithResponseHandler(IEmitter emitter) : IRequestHandler<CommandWithResponse, int>
+    {
+        public async ValueTask<Result<int>> HandleAsync(CommandWithResponse request,
+            CancellationToken cancellationToken = default)
+        {
+            await emitter.EmitAsync(new EventExample(request.EventName), EmitMode.Outbox, cancellationToken);
+            return request.Fails ? Result.Failure<int>("the command failed after emitting") : Result.Success(1);
         }
     }
 

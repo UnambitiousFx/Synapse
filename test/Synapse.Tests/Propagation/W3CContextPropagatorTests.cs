@@ -227,6 +227,27 @@ public sealed class W3CContextPropagatorTests
             carrier.Headers[PropagationKeys.TraceParent], StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(ActivityTraceFlags.Recorded, "-01")]
+    [InlineData(ActivityTraceFlags.None, "-00")]
+    public void Inject_WhenTheContextAndTheActivityDisagree_KeepsTheActivitysSampledFlag(ActivityTraceFlags flags,
+        string expectedSuffix)
+    {
+        // Arrange (Given)
+        using var listener = NewRecordingListener(out var sourceName);
+        using var source = new ActivitySource(sourceName);
+        using var activity = source.StartActivity("outbound");
+        Assert.NotNull(activity);
+        activity!.ActivityTraceFlags = flags;
+        var carrier = new DictionaryPropagationCarrier();
+
+        // Act (When)
+        new W3CContextPropagator().Inject(NewContext(), carrier);
+
+        // Assert (Then)
+        Assert.EndsWith(expectedSuffix, carrier.Headers[PropagationKeys.TraceParent], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Inject_WhenTheContextAndTheActivityDisagree_DropsTheActivitysTraceState()
     {

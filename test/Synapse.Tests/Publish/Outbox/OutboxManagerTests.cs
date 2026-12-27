@@ -267,6 +267,50 @@ public sealed class OutboxManagerTests
             Arg.Any<CancellationToken>());
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 3)]
+    [InlineData(2, 9)]
+    public async Task ProcessPendingAsync_WhenDispatchFails_BacksOffExponentially(int attempts, int expectedHours)
+    {
+        // Arrange (Given)
+        var (outboxStorage, eventDispatcher, metrics, logger) = CreateSubstitutes();
+        outboxStorage.GetPendingEventsAsync(Arg.Any<CancellationToken>())
+            .Returns(new ValueTask<IReadOnlyList<OutboxEntry>>(
+                new[] { new OutboxEntry(Guid.NewGuid(), new EventExample("fail-event")) }));
+        outboxStorage.GetAttemptCountAsync(Arg.Any<Guid>(), Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult<int?>(attempts));
+        DateTimeOffset? nextAttemptAt = null;
+        outboxStorage.MarkAsFailedAsync(
+                Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Do<DateTimeOffset?>(d => nextAttemptAt = d),
+                Arg.Any<CancellationToken>())
+            .Returns(ValueTask.FromResult(Result.Success()));
+        var options = new EventDispatcherOptions
+        {
+            Dispatchers = new Dictionary<Type, DispatchEventDelegate>
+            {
+                [typeof(EventExample)] = (_, _, _) => ValueTask.FromResult(Result.Failure("dispatch error"))
+            }
+        };
+        var outboxOptions = new OutboxOptions
+        {
+            MaxRetryAttempts = 5,
+            InitialRetryDelay = TimeSpan.FromHours(1),
+            BackoffFactor = 3d
+        };
+        var manager = BuildManager(outboxStorage, eventDispatcher, metrics, logger, options, outboxOptions);
+        var expectedDelay = TimeSpan.FromHours(expectedHours);
+
+        // Act (When)
+        var before = DateTimeOffset.UtcNow;
+        await manager.ProcessPendingAsync(TestContext.Current.CancellationToken);
+        var after = DateTimeOffset.UtcNow;
+
+        // Assert (Then)
+        Assert.NotNull(nextAttemptAt);
+        Assert.InRange(nextAttemptAt.Value, before + expectedDelay, after + expectedDelay);
+    }
+
     [Fact]
     public async Task ProcessPendingAsync_WhenDispatchFails_AtMaxRetries_DeadLetters()
     {
