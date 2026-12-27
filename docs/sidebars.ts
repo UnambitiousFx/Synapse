@@ -32,6 +32,7 @@ const sidebars: SidebarsConfig = {
         'source-generator',
         'modular-monolith',
         'observability',
+        'testing',
       ],
     },
     {
