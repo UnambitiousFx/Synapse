@@ -197,7 +197,7 @@ Things to know:
 - It is **opt-in**. Without it, the leak described above still happens.
 - Discarding is **scope-wide**: it takes back everything the current DI scope stored, not only what the failing request stored. Events stored by other scopes, such as concurrent requests, are never touched.
 - Events already dispatched by an explicit `CommitAsync` inside the failed handler cannot be taken back.
-- It only applies to a storage that implements `IDiscardableOutboxStorage`, which the in-memory one does. With a transactional storage the database rollback already removes the entry, so the behavior does nothing.
+- It only applies to a storage that implements `IDiscardableOutboxStorage`, which the in-memory one does. The EF Core, ADO.NET and DynamoDB storages only take back events stored outside a transaction. For the others the transaction decides: a rollback removes the event, and a committed event is dispatched even if the request fails afterwards.
 
 ## Event names
 

@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
+using System.Transactions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using UnambitiousFx.Functional;
@@ -33,8 +34,8 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
     private readonly IOutboxEventSerializer _serializer;
     private readonly OutboxStatements _sql;
 
-    // Maps an event instance (by reference) to every row this storage instance created for it, so DiscardAsync
-    // can take them all back — matching InMemoryEventOutboxStorage.DiscardAsync.
+    // Maps an event instance (by reference) to every row this storage instance created for it outside a transaction,
+    // so DiscardAsync can take them all back — matching InMemoryEventOutboxStorage.DiscardAsync.
     private readonly Dictionary<IEvent, List<Guid>> _storedByReference = new(ReferenceEqualityComparer.Instance);
     private readonly AdoNetOutboxTransaction _transaction;
 
@@ -140,6 +141,31 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
             return Result.Failure(ex.Message);
         }
 
+        // Not remembered for DiscardAsync: whether the row exists is up to that transaction alone.
+        if (_transaction.Current is not null)
+        {
+            return Result.Success();
+        }
+
+        if (Transaction.Current is { } ambient)
+        {
+            // The connection may not have enlisted, in which case the row outlives the rollback.
+            ambient.TransactionCompleted += (_, e) =>
+            {
+                if (e.Transaction?.TransactionInformation.Status == TransactionStatus.Aborted)
+                {
+                    RememberStored(@event, id);
+                }
+            };
+            return Result.Success();
+        }
+
+        RememberStored(@event, id);
+        return Result.Success();
+    }
+
+    private void RememberStored(IEvent @event, Guid id)
+    {
         lock (_storedByReference)
         {
             if (!_storedByReference.TryGetValue(@event, out var ids))
@@ -150,8 +176,6 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
             ids.Add(id);
         }
-
-        return Result.Success();
     }
 
     /// <inheritdoc />
@@ -339,6 +363,11 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     Only takes back entries stored outside a transaction, or whose ambient transaction aborted without the
+    ///     connection being enlisted in it. The others exist only if their transaction committed, and the
+    ///     application's data with it.
+    /// </remarks>
     public async ValueTask<Result> DiscardAsync(IReadOnlyCollection<IEvent> events,
         CancellationToken cancellationToken = default)
     {

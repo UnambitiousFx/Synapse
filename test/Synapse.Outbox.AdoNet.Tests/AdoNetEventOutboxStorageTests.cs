@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Transactions;
 using JetBrains.Annotations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -333,6 +334,82 @@ public abstract class AdoNetEventOutboxStorageTests
         Assert.True(result.IsSuccess);
         var remaining = Assert.Single(await storage.ClaimPendingEventsAsync(null, Lease, Token));
         Assert.Equal("kept", ((OutboxTestEvent)remaining.Event).Name);
+    }
+
+    [Fact]
+    public async Task DiscardAsync_WithAnEventStoredInACommittedTransaction_KeepsIt()
+    {
+        // Arrange (Given)
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var transactionHolder = new AdoNetOutboxTransaction();
+        var storage = database.CreateStorage(transactionHolder);
+        var @event = new OutboxTestEvent("committed");
+        await using (var connection = await database.DataSource.OpenConnectionAsync(Token))
+        await using (var transaction = await connection.BeginTransactionAsync(Token))
+        {
+            transactionHolder.Enlist(transaction);
+            await storage.AddAsync(@event, NoHeaders, Token);
+            await transaction.CommitAsync(Token);
+        }
+
+        // Act (When)
+        var result = await storage.DiscardAsync([@event], Token);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, await storage.GetPendingCountAsync(Token));
+    }
+
+    [Fact]
+    public async Task DiscardAsync_WithAnEventStoredInAnAmbientTransaction_KeepsIt()
+    {
+        // Arrange (Given) — both drivers enlist the storage's own connection in the scope
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        var @event = new OutboxTestEvent("ambient");
+        using (var scope = CreateScope())
+        {
+            await storage.AddAsync(@event, NoHeaders, Token);
+            scope.Complete();
+        }
+
+        // Act (When)
+        var result = await storage.DiscardAsync([@event], Token);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+        Assert.Equal(1, await storage.GetPendingCountAsync(Token));
+    }
+
+    [Fact]
+    public async Task DiscardAsync_WithAnEventStoredOutsideTheAmbientTransactionThatAborted_RemovesItFromPending()
+    {
+        // Arrange (Given) — the connection stays out of the scope, so the row survives its rollback
+        await using var database = await TestDatabase.CreateAsync(Engine, Token, enlist: false);
+        var storage = database.CreateStorage();
+        var @event = new OutboxTestEvent("not-enlisted");
+        using (CreateScope())
+        {
+            await storage.AddAsync(@event, NoHeaders, Token);
+        }
+
+        Assert.Equal(1, await storage.GetPendingCountAsync(Token));
+
+        // Act (When)
+        var result = await storage.DiscardAsync([@event], Token);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0, await storage.GetPendingCountAsync(Token));
+    }
+
+    // Not the default Serializable: SQL Server keeps the isolation level on the pooled connection, and the claims of the
+    // tests that reuse it would fail.
+    private static TransactionScope CreateScope()
+    {
+        return new TransactionScope(TransactionScopeOption.Required,
+            new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted },
+            TransactionScopeAsyncFlowOption.Enabled);
     }
 
     [Fact]
