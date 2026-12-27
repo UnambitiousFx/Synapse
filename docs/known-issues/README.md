@@ -67,6 +67,7 @@ filed as a GitHub issue with minimal editing.
 | [083](083-mcp-answers-not-found-for-a-missing-scope-or-role.md) | With `HideExistence` on, `DefaultMcpFailurePolicy` answered `NOT_FOUND` for a missing scope or role, as for a denied resource, so an assistant searched for another identifier instead of reporting a missing permission; `Synapse.Authorization` now marks those two failures and the policy shows them | ✅ Resolved | Medium | Authorization |
 | [084](084-an-unreadable-outbox-row-blocks-the-whole-batch.md) | A stored outbox row whose event type no longer resolved, or whose payload or headers did not deserialize, made the EF Core and ADO.NET storages throw for the whole batch, so no pending entry was dispatched; the row is now dead-lettered with its reason and the others are returned | ✅ Resolved | **High** | Outbox |
 | [085](085-discard-on-failure-drops-committed-outbox-events.md) | With the EF Core or ADO.NET storage, the opt-in `OutboxDiscardOnFailureBehavior` took back events whose transaction had committed when a later step failed, and with EF Core it also saved the application's unsaved changes; events stored in a transaction are now left to that transaction, and discarding no longer calls `SaveChangesAsync` | ✅ Resolved | **High** | Outbox |
+| [086](086-sql-server-outbox-claims-fail-on-a-serializable-connection.md) | On SQL Server, the ADO.NET outbox storage failed to claim entries when the pool handed it a connection last used by a serializable transaction, the default for `TransactionScope`, because `READPAST` is refused at that level; the claim now sets `READ COMMITTED` itself | ✅ Resolved | **High** | Outbox |
 
 > **Discovery context:** 001–003 were found while building the pipeline-behavior showcase in
 > `examples/MinimalApi` on branch `feature/typed-pipeline-behaviors` against .NET 10 with
@@ -90,7 +91,8 @@ filed as a GitHub issue with minimal editing.
 > `fix/223-async-disposable-scopes`. 079 was filed as issue #231 and resolved on
 > `fix/231-validation-single-failure`. 084 is point 4 of issue #252, resolved on
 > `fix/252-unreadable-outbox-row`. 085 was found while building the DynamoDB outbox storage (issue #253) and
-> resolved on `fix/outbox-discard-committed-events`.
+> resolved on `fix/outbox-discard-committed-events`. 086 was found in the CI run of that
+> branch and resolved on `fix/sqlserver-claim-isolation`.
 >
 > Each file is the report as written at discovery. Where a later change replaced the mechanism a report
 > describes — most often the v2 context-propagation refactor, which removed `CorrelationContext`,

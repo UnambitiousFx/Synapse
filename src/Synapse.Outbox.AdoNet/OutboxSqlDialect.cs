@@ -155,9 +155,12 @@ public abstract class OutboxSqlDialect
             // UPDLOCK holds the selected rows until the UPDATE commits, READPAST skips rows another claimer
             // holds instead of waiting for them, and ROWLOCK keeps the locks from escalating to the page or
             // table, which would block every other claimer. ORDER BY is only legal in the CTE alongside TOP.
+            // READPAST is refused under SERIALIZABLE, which a pooled connection keeps from the last transaction that
+            // used it, the default TransactionScope for one, so the level is set explicitly.
             var top = limited ? "TOP (@max_count) " : string.Empty;
             var orderBy = limited ? " ORDER BY created_at, id" : string.Empty;
             return $"""
+                    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
                     WITH claimable AS (
                         SELECT {top}* FROM {table} WITH (UPDLOCK, READPAST, ROWLOCK)
                         WHERE {claimable}{orderBy})
