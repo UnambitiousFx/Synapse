@@ -38,7 +38,9 @@ public sealed class TestDatabase : IAsyncDisposable
 
     public AdoNetOutboxOptions Options { get; }
 
-    public static async Task<TestDatabase> CreateAsync(DatabaseEngine engine, CancellationToken cancellationToken)
+    public static async Task<TestDatabase> CreateAsync(DatabaseEngine engine,
+        CancellationToken cancellationToken,
+        bool enlist = true)
     {
         var variable = engine == DatabaseEngine.PostgreSql ? "SYNAPSE_TEST_POSTGRES" : "SYNAPSE_TEST_SQLSERVER";
         var connectionString = Environment.GetEnvironmentVariable(variable);
@@ -47,6 +49,12 @@ public sealed class TestDatabase : IAsyncDisposable
             var required = Environment.GetEnvironmentVariable("SYNAPSE_REQUIRE_DB_TESTS") == "1";
             Assert.False(required, $"{variable} must be set when SYNAPSE_REQUIRE_DB_TESTS=1.");
             Assert.Skip($"{variable} is not set.");
+        }
+
+        if (!enlist)
+        {
+            // Both drivers use this keyword to stay out of an ambient TransactionScope.
+            connectionString += ";Enlist=false";
         }
 
         var dataSource = engine == DatabaseEngine.PostgreSql

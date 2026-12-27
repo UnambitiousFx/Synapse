@@ -117,20 +117,40 @@ public sealed class EfCoreEventOutboxStorage<TContext>
 
         // Not remembered for DiscardAsync: whether the row exists is up to that transaction alone.
         if (_context.Database.CurrentTransaction is not null
-            || _context.Database.GetEnlistedTransaction() is not null
-            || Transaction.Current is not null)
+            || _context.Database.GetEnlistedTransaction() is not null)
         {
             return Result.Success();
         }
 
-        if (!_storedByReference.TryGetValue(@event, out var ids))
+        if (Transaction.Current is { } ambient)
         {
-            ids = [];
-            _storedByReference[@event] = ids;
+            // The connection may not have enlisted, in which case the row outlives the rollback.
+            ambient.TransactionCompleted += (_, e) =>
+            {
+                if (e.Transaction?.TransactionInformation.Status == TransactionStatus.Aborted)
+                {
+                    RememberStored(@event, entity.Id);
+                }
+            };
+            return Result.Success();
         }
 
-        ids.Add(entity.Id);
+        RememberStored(@event, entity.Id);
         return Result.Success();
+    }
+
+    private void RememberStored(IEvent @event, Guid id)
+    {
+        lock (_storedByReference)
+        {
+            if (!_storedByReference.TryGetValue(@event, out var ids))
+            {
+                ids = [];
+                _storedByReference[@event] = ids;
+            }
+
+            ids.Add(id);
+        }
     }
 
     /// <inheritdoc />
@@ -395,8 +415,9 @@ public sealed class EfCoreEventOutboxStorage<TContext>
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Only takes back entries stored outside a transaction. The others exist only if their transaction
-    ///     committed, and the application's data with it.
+    ///     Only takes back entries stored outside a transaction, or whose ambient transaction aborted without the
+    ///     connection being enlisted in it. The others exist only if their transaction committed, and the
+    ///     application's data with it.
     /// </remarks>
     public async ValueTask<Result> DiscardAsync(IReadOnlyCollection<IEvent> events,
         CancellationToken cancellationToken = default)
@@ -404,11 +425,14 @@ public sealed class EfCoreEventOutboxStorage<TContext>
         // Every row stored for a matched event reference is taken back, not just the most recent one,
         // matching InMemoryEventOutboxStorage.DiscardAsync.
         var ids = new List<Guid>();
-        foreach (var @event in events)
+        lock (_storedByReference)
         {
-            if (_storedByReference.TryGetValue(@event, out var storedIds))
+            foreach (var @event in events)
             {
-                ids.AddRange(storedIds);
+                if (_storedByReference.TryGetValue(@event, out var storedIds))
+                {
+                    ids.AddRange(storedIds);
+                }
             }
         }
 

@@ -80,7 +80,8 @@ transaction. The EF Core one then updated the rows through the change tracker of
 
 - An event stored in a transaction (the `DbContext`'s own, the one enlisted in `AdoNetOutboxTransaction`, or an ambient
   `TransactionScope`) is no longer remembered for discarding. The DynamoDB storage already followed this rule.
-- An event stored outside any transaction is still taken back when the request fails.
+- An event stored outside any transaction is still taken back when the request fails. So is one stored under a
+  `TransactionScope` that aborted, in case the connection had not enlisted in it and the row survived.
 - The EF Core storage discards with `ExecuteUpdateAsync`, which does not touch the application's changes.
 
 **Verification.** New tests in `EfCoreEventOutboxStorageTransactionTests` (SQLite) and `AdoNetEventOutboxStorageTests`

@@ -142,11 +142,30 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         }
 
         // Not remembered for DiscardAsync: whether the row exists is up to that transaction alone.
-        if (_transaction.Current is not null || Transaction.Current is not null)
+        if (_transaction.Current is not null)
         {
             return Result.Success();
         }
 
+        if (Transaction.Current is { } ambient)
+        {
+            // The connection may not have enlisted, in which case the row outlives the rollback.
+            ambient.TransactionCompleted += (_, e) =>
+            {
+                if (e.Transaction?.TransactionInformation.Status == TransactionStatus.Aborted)
+                {
+                    RememberStored(@event, id);
+                }
+            };
+            return Result.Success();
+        }
+
+        RememberStored(@event, id);
+        return Result.Success();
+    }
+
+    private void RememberStored(IEvent @event, Guid id)
+    {
         lock (_storedByReference)
         {
             if (!_storedByReference.TryGetValue(@event, out var ids))
@@ -157,8 +176,6 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
             ids.Add(id);
         }
-
-        return Result.Success();
     }
 
     /// <inheritdoc />
@@ -347,8 +364,9 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Only takes back entries stored outside a transaction. The others exist only if their transaction
-    ///     committed, and the application's data with it.
+    ///     Only takes back entries stored outside a transaction, or whose ambient transaction aborted without the
+    ///     connection being enlisted in it. The others exist only if their transaction committed, and the
+    ///     application's data with it.
     /// </remarks>
     public async ValueTask<Result> DiscardAsync(IReadOnlyCollection<IEvent> events,
         CancellationToken cancellationToken = default)

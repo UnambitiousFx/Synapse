@@ -63,10 +63,7 @@ public sealed class EfCoreEventOutboxStorageTransactionTests
     {
         // Arrange (Given) — SQLite does not enlist in a TransactionScope and EF Core reports it as an error by default
         await using var database = await SqliteInMemoryDatabase.CreateAsync(TestContext.Current.CancellationToken);
-        await using var context = new OutboxDbContext(new DbContextOptionsBuilder<OutboxDbContext>()
-            .UseSqlite(database.ConnectionString)
-            .ConfigureWarnings(w => w.Ignore(RelationalEventId.AmbientTransactionWarning))
-            .Options);
+        await using var context = CreateContextIgnoringAmbientTransactions(database);
         var storage = new EfCoreEventOutboxStorage<OutboxDbContext>(context);
         var @event = new OutboxTestEvent("ambient");
         using (var scope = new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
@@ -81,6 +78,37 @@ public sealed class EfCoreEventOutboxStorageTransactionTests
         // Assert (Then)
         Assert.True(result.IsSuccess);
         Assert.Equal(1, await storage.GetPendingCountAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task DiscardAsync_EventStoredOutsideTheAmbientTransactionThatAborted_TakesItBack()
+    {
+        // Arrange (Given) — SQLite stays out of the scope, so the row survives its rollback
+        await using var database = await SqliteInMemoryDatabase.CreateAsync(TestContext.Current.CancellationToken);
+        await using var context = CreateContextIgnoringAmbientTransactions(database);
+        var storage = new EfCoreEventOutboxStorage<OutboxDbContext>(context);
+        var @event = new OutboxTestEvent("not-enlisted");
+        using (new TransactionScope(TransactionScopeAsyncFlowOption.Enabled))
+        {
+            await storage.AddAsync(@event, NoHeaders, TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(1, await storage.GetPendingCountAsync(TestContext.Current.CancellationToken));
+
+        // Act (When)
+        var result = await storage.DiscardAsync([@event], TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+        Assert.Equal(0, await storage.GetPendingCountAsync(TestContext.Current.CancellationToken));
+    }
+
+    private static OutboxDbContext CreateContextIgnoringAmbientTransactions(SqliteInMemoryDatabase database)
+    {
+        return new OutboxDbContext(new DbContextOptionsBuilder<OutboxDbContext>()
+            .UseSqlite(database.ConnectionString)
+            .ConfigureWarnings(w => w.Ignore(RelationalEventId.AmbientTransactionWarning))
+            .Options);
     }
 
     [Fact]
