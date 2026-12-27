@@ -10,10 +10,16 @@ namespace UnambitiousFx.Synapse.Tests.Observability;
 public sealed class SynapseMetricsTests : IDisposable
 {
     private const string MeterName = "Unambitious.Synapse";
+    private readonly List<MeterListener> _listeners = [];
     private readonly List<ServiceProvider> _providers = [];
 
     public void Dispose()
     {
+        foreach (var listener in _listeners)
+        {
+            listener.Dispose();
+        }
+
         foreach (var provider in _providers)
         {
             provider.Dispose();
@@ -227,6 +233,89 @@ public sealed class SynapseMetricsTests : IDisposable
         Assert.Equal(0, measurements["mediator.outbox.dead_letter_count"]);
 
         listener.Dispose();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordEventDispatched_CountsTheEventAndItsFailure(bool success)
+    {
+        // Arrange (Given)
+        var (metrics, recorded) = RecordMeasurements();
+
+        // Act (When)
+        metrics.RecordEventDispatched("OrderPlaced", success);
+
+        // Assert (Then)
+        List<string> expected = [$"mediator.events.dispatched=1 event.type=OrderPlaced success={success}"];
+        if (!success)
+        {
+            expected.Add("mediator.events.dispatch_failures=1 event.type=OrderPlaced");
+        }
+
+        Assert.Equal(expected, recorded);
+    }
+
+    [Fact]
+    public void RecordDispatchLatency_RecordsTheDuration()
+    {
+        // Arrange (Given)
+        var (metrics, recorded) = RecordMeasurements();
+
+        // Act (When)
+        metrics.RecordDispatchLatency(12, "OrderPlaced");
+
+        // Assert (Then)
+        Assert.Equal(["mediator.events.dispatch.duration=12 event.type=OrderPlaced"], recorded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecordOutboxEventProcessed_CountsTheEvent(bool success)
+    {
+        // Arrange (Given)
+        var (metrics, recorded) = RecordMeasurements();
+
+        // Act (When)
+        metrics.RecordOutboxEventProcessed("OrderPlaced", success);
+
+        // Assert (Then)
+        Assert.Equal([$"mediator.outbox.events.processed=1 event.type=OrderPlaced success={success}"], recorded);
+    }
+
+    [Fact]
+    public void RecordOutboxDeadLettered_CountsTheEvent()
+    {
+        // Arrange (Given)
+        var (metrics, recorded) = RecordMeasurements();
+
+        // Act (When)
+        metrics.RecordOutboxDeadLettered("OrderPlaced");
+
+        // Assert (Then)
+        Assert.Equal(["mediator.outbox.events.dead_lettered=1 event.type=OrderPlaced"], recorded);
+    }
+
+    // Each measurement as "instrument=value tag=value ...", in recording order.
+    private (SynapseMetrics Metrics, List<string> Recorded) RecordMeasurements()
+    {
+        var meterFactory = CreateMeterFactory();
+        var metrics = new SynapseMetrics(meterFactory);
+        var (_, listener) = ListenTo(ResolveMeter(meterFactory));
+        _listeners.Add(listener);
+        var recorded = new List<string>();
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+            recorded.Add(Describe(instrument, value, tags)));
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            recorded.Add(Describe(instrument, value, tags)));
+        listener.Start();
+        return (metrics, recorded);
+
+        static string Describe(Instrument instrument, double value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+        {
+            return $"{instrument.Name}={value} {string.Join(' ', tags.ToArray().Select(t => $"{t.Key}={t.Value}"))}";
+        }
     }
 
     // A storage whose reads genuinely complete asynchronously, the way a database-backed one does.

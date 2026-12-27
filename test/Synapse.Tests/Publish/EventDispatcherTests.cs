@@ -271,6 +271,30 @@ public sealed class EventDispatcherTests
     }
 
     [Fact]
+    public async Task DispatchAsync_WhenAHandlerThrows_RecordsTheFailureAndRethrows()
+    {
+        // Arrange (Given)
+        var @event = new EventExample("Test Event");
+        var dispatcher = CreateDispatcher();
+        _dependencyResolver.GetServices<IEventHandler<EventExample>>()
+            .Returns(new[] { new EventExampleHandler1() });
+        _dependencyResolver.GetServices<IEventPipelineBehavior<EventExample>>()
+            .Returns(Array.Empty<IEventPipelineBehavior<EventExample>>());
+        var thrown = new InvalidOperationException("boom");
+        _eventOrchestrator.RunAsync(Arg.Any<IEventHandler<EventExample>[]>(), @event, Arg.Any<CancellationToken>())
+            .Returns<ValueTask<Result>>(_ => throw thrown);
+
+        // Act (When)
+        var exception = await Record.ExceptionAsync(async () =>
+            await dispatcher.DispatchAsync(@event, TestContext.Current.CancellationToken));
+
+        // Assert (Then)
+        Assert.Same(thrown, exception);
+        _metrics.Received(1).RecordEventDispatched(nameof(EventExample), false);
+        _metrics.Received(1).RecordDispatchLatency(Arg.Any<double>(), nameof(EventExample));
+    }
+
+    [Fact]
     public async Task DispatchAsync_WithPolymorphicEvent_AndNoRegisteredDispatcher_ReturnsFailure()
     {
         // Arrange (Given) — empty Dispatchers map: no delegate registered for InheritedEventExample
