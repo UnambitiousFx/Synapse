@@ -57,6 +57,73 @@ public interface ITransactionScope : IAsyncDisposable
 The manager is registered Scoped. When a scope is already open, `BeginAsync` should open a nested one (a
 savepoint) rather than a second transaction, so that a transactional command invoking another one composes.
 
+Implement `IAfterCommit` on the manager as well to support [after-commit actions](#run-an-action-after-the-commit).
+
+## Run an action after the commit
+
+Some side effects must wait for the commit: deleting a file that no row references any more, clearing a cache
+entry. Inside the handler it is too early, and the handler cannot tell whether an enclosing command will still roll
+back. Inject `IAfterCommit` and register the action:
+
+```csharp
+public sealed record DeleteBook(Guid Id) : ICommand, ITransactional;
+
+[RequestHandler<DeleteBook>]
+public sealed class DeleteBookHandler(ShopDbContext db, ICoverStore covers, IAfterCommit afterCommit)
+    : IRequestHandler<DeleteBook>
+{
+    public async ValueTask<Result> HandleAsync(DeleteBook request, CancellationToken ct = default)
+    {
+        var book = await db.Books.FindAsync([request.Id], ct);
+        if (book is null)
+        {
+            return Result.Failure(new NotFoundFailure("Book not found."));
+        }
+
+        db.Books.Remove(book);
+        await db.SaveChangesAsync(ct);
+
+        afterCommit.Register(token => covers.DeleteAsync(book.CoverId, token));
+        return Result.Success();
+    }
+}
+```
+
+:::warning Best effort, in memory
+
+The actions are lost if the process stops before they run, and a failed one is not retried. For work that must
+survive a crash, emit an event through the [outbox](./outbox.mdx).
+
+:::
+
+With `EfCoreTransactionManager`:
+
+- **Order.** Actions run in registration order, after the outermost commit and before the
+  [outbox flush](#the-outbox). The stored events survive a crash and the actions do not, so the actions go first. The
+  request waits for them, and so does the flush: keep them short.
+- **Rollback.** They do not run when the transaction rolls back or its commit throws. When a
+  [nested command](#nested-commands-and-savepoints) rolls back to its savepoint, only the actions registered since
+  that savepoint are dropped. When it commits, its actions wait for the outermost commit.
+- **Failure.** An action that throws is logged. The result of the request does not change, and the next actions and
+  the flush still run.
+- **Cancellation.** Actions receive `CancellationToken.None`, not the request's token: a client that disconnects must
+  not cancel the clean-up of a write that is already durable. Use the `token` parameter rather than the handler's
+  `ct`, and give an action that may hang its own timeout.
+- **Follow-up work.** An action may invoke another `ITransactional` command: it opens a new transaction, with its own
+  actions. A failed `Result` is not an exception, so the action must check it. The first transaction is over by then,
+  so an action cannot register another action: do the work directly.
+- **Child DI scope.** A command dispatched from a child scope has its own root transaction. Its actions run when that
+  one commits, even if the outer command then rolls back.
+
+`Register` throws an `InvalidOperationException` instead of running the action early or dropping it:
+
+- when no transaction is open, for example because the request is not `ITransactional`;
+- when the application opened the transaction itself. The Synapse scope is then only a savepoint, and Synapse never
+  sees the final commit. Run the action yourself after committing.
+
+With a custom manager that does not implement `IAfterCommit`, resolving `IAfterCommit` throws an
+`InvalidOperationException` that names the manager. Requests that do not inject it are not affected.
+
 ## EF Core
 
 `UnambitiousFx.Synapse.Outbox.EntityFrameworkCore` ships `EfCoreTransactionManager`. Tell it which contexts
@@ -114,7 +181,8 @@ If the rollback to the savepoint itself fails, the enclosing scopes refuse to co
 enclosing scope undoes them, so the scopes around that one can commit again.
 
 This also covers a transaction the application opened itself on the first context: the Synapse scope becomes a
-savepoint in it and leaves the commit to you.
+savepoint in it and leaves the commit to you. [After-commit actions](#run-an-action-after-the-commit) cannot be
+registered there.
 
 Savepoints only compose when the nested command is dispatched in the **same DI scope**, through the `IInvoker`
 the outer handler received. A nested command dispatched from a child scope (`IServiceScopeFactory.CreateScope()`)
@@ -124,7 +192,8 @@ SQLite that second connection can also deadlock against the outer transaction's 
 ### The outbox
 
 Enlisting the context that owns the outbox table puts the stored events in the same transaction as the business
-data: they are committed or rolled back with it. Once the outermost transaction commits, the manager calls
+data: they are committed or rolled back with it. Once the outermost transaction commits, the manager runs the
+[after-commit actions](#run-an-action-after-the-commit), then calls
 `IOutboxCommit.CommitAsync` to dispatch the pending events, so handlers no longer call it themselves.
 
 That dispatch runs after the commit, not inside the transaction. Each event is dispatched in a fresh scope, with
