@@ -74,6 +74,9 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
     // The transaction a nested scope failed to roll back in, and that scope's depth.
     private IDbContextTransaction? _brokenTransaction;
     private DbContext[]? _contexts;
+
+    // The flushes owed to transactions that committed while after-commit actions were running.
+    private int _deferredFlushes;
     private int _depth;
 
     // False inside a transaction the application opened: its commit is never seen here.
@@ -313,12 +316,22 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
     /// </summary>
     private async ValueTask FlushOutboxAsync(CancellationToken cancellationToken)
     {
-        // A flush claims every pending event. In a command invoked by an after-commit action, it would dispatch the
-        // events of the enclosing request before its remaining actions; that request flushes them all once they ran.
-        if (!_options.FlushOutboxOnCommit || _runningAfterCommit)
+        if (!_options.FlushOutboxOnCommit)
         {
             return;
         }
+
+        // A flush claims any pending event. In a command invoked by an after-commit action, it would dispatch the
+        // events of the enclosing request before its remaining actions, so that request does it once they ran.
+        if (_runningAfterCommit)
+        {
+            _deferredFlushes++;
+            return;
+        }
+
+        // Still one flush per commit: each one is limited to OutboxOptions.BatchSize events.
+        var flushes = 1 + _deferredFlushes;
+        _deferredFlushes = 0;
 
         try
         {
@@ -326,7 +339,10 @@ public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
             {
                 // A failed dispatch is recorded by the outbox itself (retry, dead letter), and the transaction has
                 // committed, so the request's own outcome does not change.
-                await outboxCommit.CommitAsync(cancellationToken);
+                for (var i = 0; i < flushes; i++)
+                {
+                    await outboxCommit.CommitAsync(cancellationToken);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

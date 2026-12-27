@@ -271,7 +271,7 @@ public sealed class EfCoreAfterCommitTests
     }
 
     [Fact]
-    public async Task Register_WhenAnActionInvokesATransactionalCommand_CommitsItAndFlushesOnceAfterEveryAction()
+    public async Task Register_WhenAnActionInvokesATransactionalCommand_CommitsItAndFlushesForBothAfterEveryAction()
     {
         // Arrange (Given)
         await using var fixture = await Fixture.CreateAsync();
@@ -293,8 +293,8 @@ public sealed class EfCoreAfterCommitTests
             return ValueTask.FromResult(Result.Success());
         });
 
-        // Assert (Then)
-        Assert.Equal(["follow-up", "next", "flush"], fixture.Log);
+        // Assert (Then) — one flush per commit, because each flush is limited to one batch
+        Assert.Equal(["follow-up", "next", "flush", "flush"], fixture.Log);
         Assert.Equal(["follow-up"], await fixture.Database.CommittedRecordsAsync(Ct));
         Assert.Empty(fixture.LoggedErrors);
     }
