@@ -62,31 +62,34 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         AdoNetOutboxTransaction transaction,
         AdoNetOutboxOptions options,
         ILogger<AdoNetEventOutboxStorage> logger)
-        : this(dataSource, transaction, options, logger, OutboxEventSerializer.Default)
+        : this(dataSource, transaction, options, OutboxEventSerializer.Default, logger)
     {
     }
 
     /// <summary>
-    ///     Initializes the storage with a logger that reports the rows it cannot read, and the serializer of the events.
+    ///     Initializes the storage with the serializer of the events and a logger that reports the rows it cannot read.
     /// </summary>
     /// <param name="dataSource">Opens the connections the storage uses outside the caller's transaction.</param>
     /// <param name="transaction">The scope's transaction, which <see cref="AddAsync{TEvent}" /> enlists in when set.</param>
     /// <param name="options">The dialect and the location of the outbox table.</param>
-    /// <param name="logger">Logs the rows that cannot be read.</param>
     /// <param name="serializer">
     ///     Converts events to and from their stored form. The other constructors use
     ///     <see cref="OutboxEventSerializer.Default" />, which ignores <see cref="EventNameAttribute" />.
     /// </param>
+    /// <param name="logger">
+    ///     Logs the rows that cannot be read. Optional, so that a container without logging still picks this constructor
+    ///     instead of one that ignores the registered serializer.
+    /// </param>
     public AdoNetEventOutboxStorage(DbDataSource dataSource,
         AdoNetOutboxTransaction transaction,
         AdoNetOutboxOptions options,
-        ILogger<AdoNetEventOutboxStorage> logger,
-        IOutboxEventSerializer serializer)
+        IOutboxEventSerializer serializer,
+        ILogger<AdoNetEventOutboxStorage>? logger = null)
     {
         _dataSource = dataSource;
         _transaction = transaction;
         _sql = new OutboxStatements(options);
-        _logger = logger;
+        _logger = logger ?? NullLogger<AdoNetEventOutboxStorage>.Instance;
         _serializer = serializer;
     }
 

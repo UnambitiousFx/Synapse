@@ -60,26 +60,29 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     /// <param name="context">The EF Core context that owns the outbox table.</param>
     /// <param name="logger">Logs the rows that cannot be read.</param>
     public EfCoreEventOutboxStorage(TContext context, ILogger<EfCoreEventOutboxStorage<TContext>> logger)
-        : this(context, logger, OutboxEventSerializer.Default)
+        : this(context, OutboxEventSerializer.Default, logger)
     {
     }
 
     /// <summary>
     ///     Initializes the storage with the <see cref="DbContext" /> whose transaction outbox writes
-    ///     enlist in, a logger that reports the rows it cannot read, and the serializer of the events.
+    ///     enlist in, the serializer of the events, and a logger that reports the rows it cannot read.
     /// </summary>
     /// <param name="context">The EF Core context that owns the outbox table.</param>
-    /// <param name="logger">Logs the rows that cannot be read.</param>
     /// <param name="serializer">
     ///     Converts events to and from their stored form. The other constructors use
     ///     <see cref="OutboxEventSerializer.Default" />, which ignores <see cref="EventNameAttribute" />.
     /// </param>
+    /// <param name="logger">
+    ///     Logs the rows that cannot be read. Optional, so that a container without logging still picks this constructor
+    ///     instead of one that ignores the registered serializer.
+    /// </param>
     public EfCoreEventOutboxStorage(TContext context,
-        ILogger<EfCoreEventOutboxStorage<TContext>> logger,
-        IOutboxEventSerializer serializer)
+        IOutboxEventSerializer serializer,
+        ILogger<EfCoreEventOutboxStorage<TContext>>? logger = null)
     {
         _context = context;
-        _logger = logger;
+        _logger = logger ?? NullLogger<EfCoreEventOutboxStorage<TContext>>.Instance;
         _serializer = serializer;
     }
 

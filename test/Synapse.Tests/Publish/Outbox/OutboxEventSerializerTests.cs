@@ -194,6 +194,22 @@ public sealed partial class OutboxEventSerializerTests
     }
 
     [Fact]
+    public void Deserialize_WithAnEventMissingFromTheResolver_ReturnsAFailureSoTheOthersAreStillRead()
+    {
+        // Arrange (Given)
+        var serializer = new OutboxEventSerializer([typeof(NamedEvent), typeof(UnnamedEvent)], KnownEvents.Default);
+
+        // Act (When)
+        var missing = serializer.Deserialize(typeof(UnnamedEvent).AssemblyQualifiedName!, """{"Title":"Dune"}""");
+        var known = serializer.Deserialize("catalog.book-added", """{"Title":"Dune"}""");
+
+        // Assert (Then)
+        Assert.True(missing.TryGetFailure(out var failure));
+        Assert.Contains("JsonTypeInfo metadata", failure.Message);
+        Assert.True(known.IsSuccess);
+    }
+
+    [Fact]
     public void Headers_AfterARoundTrip_AreReadCaseInsensitively()
     {
         // Arrange (Given)

@@ -81,6 +81,10 @@ public sealed partial class OutboxEventSerializer : IOutboxEventSerializer
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     An event missing from the provided JSON metadata is a failure, not an exception: only its own entries cannot be
+    ///     read, and they must not hold back those of the other events.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
     ///     Reflection-based JSON is disabled and no JSON metadata was provided.
     /// </exception>

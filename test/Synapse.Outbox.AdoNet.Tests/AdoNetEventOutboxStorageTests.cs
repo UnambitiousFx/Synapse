@@ -623,12 +623,14 @@ public abstract class AdoNetEventOutboxStorageTests
         Assert.Contains("cannot be read back", logger.Entries[0].Message);
     }
 
-    [Fact]
-    public async Task AddAsync_WithTheDocumentedRegistration_StoresTheEventNameAndReadsItBack()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddAsync_WithTheDocumentedRegistration_StoresTheEventNameAndReadsItBack(bool withLogging)
     {
-        // Arrange (Given)
+        // Arrange (Given) — without logging, the container must not fall back to a constructor without the serializer
         await using var database = await TestDatabase.CreateAsync(Engine, Token);
-        await using var provider = BuildNamedEventProvider(database);
+        await using var provider = BuildNamedEventProvider(database, withLogging);
         await using var scope = provider.CreateAsyncScope();
         var storage = scope.ServiceProvider.GetRequiredService<IEventOutboxStorage>();
 
@@ -666,10 +668,14 @@ public abstract class AdoNetEventOutboxStorageTests
         Assert.Equal(new NamedTestEvent("earlier"), Assert.Single(pending).Event);
     }
 
-    private static ServiceProvider BuildNamedEventProvider(TestDatabase database)
+    private static ServiceProvider BuildNamedEventProvider(TestDatabase database, bool withLogging = true)
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        if (withLogging)
+        {
+            services.AddLogging();
+        }
+
         // A factory registration would hand the data source over to the container, which would dispose it.
         services.AddSingleton<DbDataSource>(database.DataSource);
         services.AddAdoNetEventOutbox(o =>

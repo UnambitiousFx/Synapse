@@ -13,12 +13,14 @@ public sealed class EfCoreEventOutboxStorageNamedEventTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task AddAsync_WithTheDocumentedRegistration_StoresTheEventNameAndReadsItBack()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddAsync_WithTheDocumentedRegistration_StoresTheEventNameAndReadsItBack(bool withLogging)
     {
-        // Arrange (Given)
+        // Arrange (Given) — without logging, the container must not fall back to a constructor without the serializer
         await using var database = await SqliteInMemoryDatabase.CreateAsync(Token);
-        await using var provider = BuildProvider(database);
+        await using var provider = BuildProvider(database, withLogging);
         await using var scope = provider.CreateAsyncScope();
         var storage = scope.ServiceProvider.GetRequiredService<IEventOutboxStorage>();
 
@@ -72,7 +74,6 @@ public sealed class EfCoreEventOutboxStorageNamedEventTests
         await new EfCoreEventOutboxStorage<OutboxDbContext>(context)
             .AddAsync(new OutboxTestEvent("stored"), new Dictionary<string, string>(), Token);
         var storage = new EfCoreEventOutboxStorage<OutboxDbContext>(context,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<EfCoreEventOutboxStorage<OutboxDbContext>>.Instance,
             new MisconfiguredSerializer());
 
         // Act (When)
@@ -83,10 +84,14 @@ public sealed class EfCoreEventOutboxStorageNamedEventTests
         Assert.Equal(0, await storage.GetDeadLetterCountAsync(Token));
     }
 
-    private static ServiceProvider BuildProvider(SqliteInMemoryDatabase database)
+    private static ServiceProvider BuildProvider(SqliteInMemoryDatabase database, bool withLogging = true)
     {
         var services = new ServiceCollection();
-        services.AddLogging();
+        if (withLogging)
+        {
+            services.AddLogging();
+        }
+
         services.AddScoped(_ => database.CreateContext());
         services.AddEfCoreEventOutbox<OutboxDbContext>();
         services.AddSynapse(cfg =>
