@@ -178,7 +178,8 @@ public interface ISynapseConfig
     ///     For apps that wire the behavior themselves instead of <see cref="AddTransactions{TManager}" />: use
     ///     <c>[assembly: SynapseGlobalBehavior(typeof(TransactionBehavior&lt;,&gt;))]</c>, or per request with
     ///     <see cref="RegisterResultPipelineBehavior{TBehavior,TRequest}" />. A later call replaces the manager and
-    ///     options of an earlier one.
+    ///     options of an earlier one. <see cref="IAfterCommit" /> resolves to the manager when it implements it, and
+    ///     throws otherwise.
     /// </remarks>
     /// <param name="configure">Optionally sets the behavior's pipeline order.</param>
     /// <typeparam name="TManager">The transaction manager, e.g. <c>EfCoreTransactionManager</c>.</typeparam>

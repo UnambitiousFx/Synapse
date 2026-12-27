@@ -176,6 +176,14 @@ internal sealed class SynapseConfig(IServiceCollection services) : ISynapseConfi
         {
             svc.Replace(ServiceDescriptor.Singleton(options));
             svc.Replace(ServiceDescriptor.Scoped<ITransactionManager, TManager>());
+            // Only the manager knows which commit is final, so it is the one that provides IAfterCommit.
+            svc.TryAddScoped<IAfterCommit>(sp =>
+            {
+                var manager = sp.GetRequiredService<ITransactionManager>();
+                return manager as IAfterCommit ?? throw new InvalidOperationException(
+                    $"{manager.GetType().Name} does not support {nameof(IAfterCommit)}. Implement " +
+                    $"{nameof(IAfterCommit)} on the transaction manager to run actions after its outermost commit.");
+            });
         });
         return this;
     }

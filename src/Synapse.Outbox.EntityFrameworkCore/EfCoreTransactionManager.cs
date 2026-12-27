@@ -41,6 +41,11 @@ namespace UnambitiousFx.Synapse.Outbox.EntityFrameworkCore;
 ///         background dispatcher delivers them once any claim taken by the failed flush has expired.
 ///     </para>
 ///     <para>
+///         It also provides <see cref="IAfterCommit" />: the registered actions run after the outermost commit and
+///         before that flush, so a crash in between loses no stored event. Inside a transaction the application
+///         opened itself, <see cref="Register" /> throws, because the manager never sees that commit.
+///     </para>
+///     <para>
 ///         Savepoints only compose within one dependency injection scope. A nested command dispatched from a child
 ///         scope gets its own contexts and connection, and therefore its own root transaction.
 ///     </para>
@@ -54,26 +59,36 @@ namespace UnambitiousFx.Synapse.Outbox.EntityFrameworkCore;
 ///         that were meant to be undone may still be in the transaction.
 ///     </para>
 /// </remarks>
-public sealed class EfCoreTransactionManager : ITransactionManager
+public sealed class EfCoreTransactionManager : ITransactionManager, IAfterCommit
 {
     private static long _savepointCounter;
 
     private readonly ILogger _logger;
     private readonly EfCoreTransactionOptions _options;
     private readonly IServiceProvider _services;
+
+    // Created by the first registration of a transaction, so a request that registers nothing allocates nothing.
+    private List<Func<CancellationToken, ValueTask>>? _afterCommit;
     private int _brokenDepth;
 
     // The transaction a nested scope failed to roll back in, and that scope's depth.
     private IDbContextTransaction? _brokenTransaction;
     private DbContext[]? _contexts;
+
+    // The flushes owed to transactions that committed while after-commit actions were running.
+    private int _deferredFlushes;
     private int _depth;
+
+    // False inside a transaction the application opened: its commit is never seen here.
+    private bool _ownsTransaction;
+    private bool _runningAfterCommit;
 
     /// <summary>
     ///     Creates the manager.
     /// </summary>
     /// <param name="services">The scope's service provider, used to resolve the enlisted contexts.</param>
     /// <param name="options">The contexts to enlist and the outbox flush setting.</param>
-    /// <param name="logger">Logs a post-commit outbox flush that failed. Optional.</param>
+    /// <param name="logger">Logs a post-commit action or outbox flush that failed. Optional.</param>
     public EfCoreTransactionManager(IServiceProvider services,
         EfCoreTransactionOptions options,
         ILogger<EfCoreTransactionManager>? logger = null)
@@ -98,6 +113,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
         try
         {
             var joined = await JoinAsync(contexts, transaction.GetDbTransaction(), cancellationToken);
+            _ownsTransaction = true;
             return new RootScope(this, transaction, joined, ++_depth);
         }
         catch
@@ -105,6 +121,23 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             await transaction.DisposeAsync();
             throw;
         }
+    }
+
+    /// <inheritdoc />
+    public void Register(Func<CancellationToken, ValueTask> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        if (!_ownsTransaction)
+        {
+            throw new InvalidOperationException(_depth > 0
+                ? "An after-commit action cannot be registered in a transaction opened by the application: Synapse " +
+                  "only holds a savepoint in it and never sees its commit. Run the action after committing that " +
+                  "transaction."
+                : "An after-commit action needs an open transaction. Register it from the handler of an " +
+                  $"{nameof(ITransactional)} request, before the transaction completes.");
+        }
+
+        (_afterCommit ??= []).Add(action);
     }
 
     private async ValueTask<ITransactionScope> BeginSavepointAsync(DbContext[] contexts,
@@ -125,7 +158,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             throw;
         }
 
-        return new SavepointScope(this, current, name, joined, ++_depth);
+        return new SavepointScope(this, current, name, joined, ++_depth, _afterCommit?.Count ?? 0);
     }
 
     private DbContext[] ResolveContexts()
@@ -238,6 +271,46 @@ public sealed class EfCoreTransactionManager : ITransactionManager
     }
 
     /// <summary>
+    ///     Ends the outermost transaction for <see cref="Register" /> and hands over the actions it collected.
+    /// </summary>
+    private List<Func<CancellationToken, ValueTask>>? TakeAfterCommit()
+    {
+        var actions = _afterCommit;
+        _afterCommit = null;
+        _ownsTransaction = false;
+        return actions;
+    }
+
+    // Drops the actions registered since a nested scope began, when count were registered.
+    private void TruncateAfterCommit(int count)
+    {
+        if (_afterCommit is { } actions && actions.Count > count)
+        {
+            actions.RemoveRange(count, actions.Count - count);
+        }
+    }
+
+    private async ValueTask RunAfterCommitAsync(List<Func<CancellationToken, ValueTask>> actions)
+    {
+        var alreadyRunning = _runningAfterCommit;
+        _runningAfterCommit = true;
+        foreach (var action in actions)
+        {
+            try
+            {
+                // Not the request's token: a caller that went away must not cancel the clean-up of a durable write.
+                await action(CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "An after-commit action failed; the transaction stays committed");
+            }
+        }
+
+        _runningAfterCommit = alreadyRunning;
+    }
+
+    /// <summary>
     ///     Dispatches the pending outbox events once the outermost transaction has committed. Never throws: see the
     ///     class remarks.
     /// </summary>
@@ -248,13 +321,28 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             return;
         }
 
+        // A flush claims any pending event. In a command invoked by an after-commit action, it would dispatch the
+        // events of the enclosing request before its remaining actions, so that request does it once they ran.
+        if (_runningAfterCommit)
+        {
+            _deferredFlushes++;
+            return;
+        }
+
+        // Still one flush per commit: each one is limited to OutboxOptions.BatchSize events.
+        var flushes = 1 + _deferredFlushes;
+        _deferredFlushes = 0;
+
         try
         {
             if (_services.GetService<IOutboxCommit>() is { } outboxCommit)
             {
                 // A failed dispatch is recorded by the outbox itself (retry, dead letter), and the transaction has
                 // committed, so the request's own outcome does not change.
-                await outboxCommit.CommitAsync(cancellationToken);
+                for (var i = 0; i < flushes; i++)
+                {
+                    await outboxCommit.CommitAsync(cancellationToken);
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -292,6 +380,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             // second rollback from DisposeAsync would only fail on the disposed transaction.
             _completed = true;
             manager._depth = depth - 1;
+            var afterCommit = manager.TakeAfterCommit();
             try
             {
                 await transaction.CommitAsync(cancellationToken);
@@ -299,6 +388,12 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             finally
             {
                 await ReleaseAsync();
+            }
+
+            // Before the flush: the events are stored and survive a crash, the actions do not.
+            if (afterCommit is not null)
+            {
+                await manager.RunAfterCommitAsync(afterCommit);
             }
 
             await manager.FlushOutboxAsync(cancellationToken);
@@ -314,6 +409,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
             _completed = true;
             // Depth is only rebalanced here: an out-of-order dispose still rolls back everything it covers.
             manager._depth = depth - 1;
+            manager.TakeAfterCommit();
             try
             {
                 await transaction.RollbackAsync(CancellationToken.None);
@@ -342,7 +438,8 @@ public sealed class EfCoreTransactionManager : ITransactionManager
         IDbContextTransaction transaction,
         string name,
         List<DbContext> joined,
-        int depth) : ITransactionScope
+        int depth,
+        int afterCommitCount) : ITransactionScope
     {
         private bool _completed;
 
@@ -371,6 +468,7 @@ public sealed class EfCoreTransactionManager : ITransactionManager
 
             _completed = true;
             manager._depth = depth - 1;
+            manager.TruncateAfterCommit(afterCommitCount);
             try
             {
                 // ROLLBACK TO leaves the savepoint defined; that is harmless and it disappears with the transaction.

@@ -389,6 +389,21 @@ public sealed class TransactionBehaviorTests
         Assert.Empty(attribute);
     }
 
+    [Fact]
+    public async Task ResolveAfterCommit_WithAManagerThatDoesNotSupportIt_ThrowsNamingTheManager()
+    {
+        // Arrange (Given)
+        var (manager, _) = SubstituteManager();
+        await using var provider = BuildProvider(manager, cfg => cfg.AddTransactions<StubTransactionManager>());
+        await using var serviceScope = provider.CreateAsyncScope();
+
+        // Act (When)
+        var exception = Record.Exception(() => serviceScope.ServiceProvider.GetRequiredService<IAfterCommit>());
+
+        // Assert (Then)
+        Assert.Contains(nameof(StubTransactionManager), Assert.IsType<InvalidOperationException>(exception).Message);
+    }
+
     private static (ITransactionManager Manager, ITransactionScope Scope) SubstituteManager()
     {
         var scope = Substitute.For<ITransactionScope>();
