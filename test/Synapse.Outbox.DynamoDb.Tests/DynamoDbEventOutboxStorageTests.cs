@@ -552,6 +552,46 @@ public sealed class DynamoDbEventOutboxStorageTests
     }
 
     [Fact]
+    public async Task ClaimPendingEventsAsync_WithAnUnreadableItemWhoseClaimExpired_DeadLettersIt()
+    {
+        // Arrange (Given) — claimed by an instance that could read it and stopped before completing it
+        await using var table = await TestTable.CreateAsync(Token);
+        var storage = table.CreateStorage();
+        await storage.AddAsync(new OutboxTestEvent("event"), NoHeaders, Token);
+        var id = Assert.Single(await table.CreateStorage().ClaimPendingEventsAsync(null, TimeSpan.Zero, Token)).Id;
+        await table.SetAsync(await table.ReadItemAsync(id, Token), OutboxAttributes.Payload, null);
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(null, Lease, Token);
+
+        // Assert (Then)
+        Assert.Empty(claimed);
+        Assert.Equal(0, await storage.GetPendingCountAsync(Token));
+        Assert.Equal(1, await storage.GetDeadLetterCountAsync(Token));
+    }
+
+    [Fact]
+    public async Task ClaimPendingEventsAsync_WithASortKeyThatIsNotAnId_DeadLettersTheItem()
+    {
+        // Arrange (Given) — the copy sorts first, so it would block the entry behind it
+        await using var table = await TestTable.CreateAsync(Token);
+        var storage = table.CreateStorage();
+        await storage.AddAsync(new OutboxTestEvent("event"), NoHeaders, Token);
+        var copy = Assert.Single(await table.ReadItemsAsync(Token));
+        await table.SetAsync(copy, table.Options.SortKeyName, new AttributeValue { S = "!not-an-id" });
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(null, Lease, Token);
+
+        // Assert (Then)
+        Assert.Equal("event", NameOf(Assert.Single(claimed)));
+        var dead = Assert.Single(await table.ReadItemsAsync(Token),
+            item => item[table.Options.SortKeyName].S == "!not-an-id");
+        Assert.Contains("'!not-an-id' is not the id of an entry", dead[OutboxAttributes.LastError].S);
+        Assert.Equal(1, await storage.GetDeadLetterCountAsync(Token));
+    }
+
+    [Fact]
     public async Task ClaimPendingEventsAsync_WithMaxCountAndUnreadableItemsFirst_FillsTheBatchWithReadableOnes()
     {
         // Arrange (Given) — a batch cut short would make the dispatcher wait a full polling interval
