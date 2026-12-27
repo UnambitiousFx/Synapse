@@ -30,6 +30,7 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 {
     private readonly DbDataSource _dataSource;
     private readonly ILogger _logger;
+    private readonly IOutboxEventSerializer _serializer;
     private readonly OutboxStatements _sql;
 
     // Maps an event instance (by reference) to every row this storage instance created for it, so DiscardAsync
@@ -61,11 +62,35 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         AdoNetOutboxTransaction transaction,
         AdoNetOutboxOptions options,
         ILogger<AdoNetEventOutboxStorage> logger)
+        : this(dataSource, transaction, options, OutboxEventSerializer.Default, logger)
+    {
+    }
+
+    /// <summary>
+    ///     Initializes the storage with the serializer of the events and a logger that reports the rows it cannot read.
+    /// </summary>
+    /// <param name="dataSource">Opens the connections the storage uses outside the caller's transaction.</param>
+    /// <param name="transaction">The scope's transaction, which <see cref="AddAsync{TEvent}" /> enlists in when set.</param>
+    /// <param name="options">The dialect and the location of the outbox table.</param>
+    /// <param name="serializer">
+    ///     Converts events to and from their stored form. The other constructors use
+    ///     <see cref="OutboxEventSerializer.Default" />, which ignores <see cref="EventNameAttribute" />.
+    /// </param>
+    /// <param name="logger">
+    ///     Logs the rows that cannot be read. Optional, so that a container without logging still picks this constructor
+    ///     instead of one that ignores the registered serializer.
+    /// </param>
+    public AdoNetEventOutboxStorage(DbDataSource dataSource,
+        AdoNetOutboxTransaction transaction,
+        AdoNetOutboxOptions options,
+        IOutboxEventSerializer serializer,
+        ILogger<AdoNetEventOutboxStorage>? logger = null)
     {
         _dataSource = dataSource;
         _transaction = transaction;
         _sql = new OutboxStatements(options);
-        _logger = logger;
+        _logger = logger ?? NullLogger<AdoNetEventOutboxStorage>.Instance;
+        _serializer = serializer;
     }
 
     /// <inheritdoc />
@@ -131,11 +156,11 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
 
     /// <inheritdoc />
     /// <remarks>
-    ///     Each entry's event is rehydrated from its stored assembly-qualified type name. A row that cannot be
-    ///     read (its type was renamed, moved or deleted, is not an <see cref="IEvent" />, or its payload or
-    ///     headers do not deserialize) is moved to the dead-letter queue with the reason and logged as an error;
+    ///     Each entry's event is rehydrated by the <see cref="IOutboxEventSerializer" />. A row that cannot be
+    ///     read (its name is unknown, its type is not an <see cref="IEvent" />, or its payload or headers do not
+    ///     deserialize) is moved to the dead-letter queue with the reason and logged as an error;
     ///     the other entries are returned. Such a row is not retried, so an instance that does not know an event
-    ///     type yet, during a rolling deployment, dead-letters it until an operator requeues it.
+    ///     name yet, during a rolling deployment, dead-letters it until an operator requeues it.
     /// </remarks>
     public async ValueTask<IReadOnlyList<OutboxEntry>> GetPendingEventsAsync(
         CancellationToken cancellationToken = default)
@@ -366,11 +391,12 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         Guid id)
         where TEvent : class, IEvent
     {
+        var (name, payload) = _serializer.Serialize(@event);
         var command = CreateCommand(connection, _sql.Insert);
         AddParameter(command, "id", id, DbType.Guid);
-        AddParameter(command, "event_type", typeof(TEvent).AssemblyQualifiedName!, DbType.String);
-        AddParameter(command, "payload", JsonSerializer.Serialize(@event, typeof(TEvent)), DbType.String);
-        AddParameter(command, "headers", JsonSerializer.Serialize(headers), DbType.String);
+        AddParameter(command, "event_type", name, DbType.String);
+        AddParameter(command, "payload", payload, DbType.String);
+        AddParameter(command, "headers", OutboxHeaders.Serialize(headers), DbType.String);
         AddParameter(command, "created_at", DateTimeOffset.UtcNow, DbType.DateTimeOffset);
         return command;
     }
@@ -497,47 +523,24 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
     ///     Rehydrates a stored row, or returns <see langword="null" /> and why when its content cannot be read.
     /// </summary>
     /// <remarks>
-    ///     Works only on values already fetched, so nothing caught here can be a database error. The exceptions are
-    ///     not listed one by one because the event's own constructor or converter can throw anything.
+    ///     Works only on values already fetched, so nothing here can be a database error.
     /// </remarks>
-    private static OutboxEntry? TryReadEntry(StoredRow row, out string reason)
+    private OutboxEntry? TryReadEntry(StoredRow row, out string reason)
     {
-        reason = $"Event type '{row.EventType}' could not be resolved";
+        reason = string.Empty;
+        if (!_serializer.Deserialize(row.EventType, row.Payload).TryGet(out var @event, out var failure))
+        {
+            reason = failure.Message;
+            return null;
+        }
+
         try
         {
-            var type = Type.GetType(row.EventType, throwOnError: true)!;
-            if (!typeof(IEvent).IsAssignableFrom(type))
-            {
-                reason = $"Event type '{row.EventType}' does not implement {nameof(IEvent)}";
-                return null;
-            }
-
-            reason = $"The payload could not be deserialized as '{type.FullName}'";
-            if (JsonSerializer.Deserialize(row.Payload, type) is not IEvent @event)
-            {
-                reason += ": it is a JSON null";
-                return null;
-            }
-
-            reason = "The headers could not be deserialized";
-            var deserializedHeaders = JsonSerializer.Deserialize<Dictionary<string, string>>(row.Headers);
-
-            // System.Text.Json does not round-trip a dictionary's comparer; headers are looked up
-            // case-insensitively everywhere else, so rebuild them that way.
-            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (deserializedHeaders is not null)
-            {
-                foreach (var (key, value) in deserializedHeaders)
-                {
-                    headers[key] = value;
-                }
-            }
-
-            return new OutboxEntry(row.Id, @event, headers);
+            return new OutboxEntry(row.Id, @event, OutboxHeaders.Deserialize(row.Headers));
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException))
+        catch (JsonException ex)
         {
-            reason += $": {ex.Message}";
+            reason = $"The headers could not be deserialized: {ex.Message}";
             return null;
         }
     }
