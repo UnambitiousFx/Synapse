@@ -1,7 +1,18 @@
 name: Mutation Testing
 
-# Non-blocking: not a PR check. Reports are uploaded as artifacts.
+# Non-blocking: surviving mutants never fail the job. Reports are uploaded as artifacts.
+# On a PR, only the mutants in changed files, or covered by changed tests, are run.
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/Synapse/**"
+      - "src/Synapse.Authorization/**"
+      - "src/Synapse.FluentValidation/**"
+      - "test/Synapse.Tests/**"
+      - "test/Synapse.Authorization.Tests/**"
+      - "test/Synapse.FluentValidation.Tests/**"
+      - ".github/workflows/mutation.yml"
   workflow_dispatch:
     inputs:
       project:
@@ -50,6 +61,8 @@ jobs:
       - name: Checkout code
         if: steps.select.outputs.run == 'true'
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # a PR is checked out as a merge commit: its first parent is the base to compare with
 
       - name: Setup .NET
         if: steps.select.outputs.run == 'true'
@@ -68,7 +81,26 @@ jobs:
       - name: Run Stryker
         if: steps.select.outputs.run == 'true'
         working-directory: ${{ matrix.test-project }}
-        run: dotnet stryker --config-file stryker-config.json
+        run: |
+          since=()
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            since=("--since:$(git rev-parse HEAD^1)")
+          fi
+          dotnet stryker --config-file stryker-config.json "${since[@]}"
+
+      - name: List undetected mutants
+        if: steps.select.outputs.run == 'true'
+        working-directory: ${{ matrix.test-project }}
+        run: |
+          {
+            echo "### Undetected mutants: ${{ matrix.name }}"
+            jq -r '
+              [.files | to_entries[] | .key as $file | .value.mutants[]
+                | select(.status == "Survived" or .status == "NoCoverage")
+                | "- `\($file | sub(".*/src/"; "src/")):\(.location.start.line)` \(.mutatorName) (\(.status))"]
+              | if length == 0 then "None." else .[] end
+            ' StrykerOutput/*/reports/mutation-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload mutation report
         if: always() && steps.select.outputs.run == 'true'
