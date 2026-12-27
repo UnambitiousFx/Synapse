@@ -162,14 +162,15 @@ public sealed class AdoNetEventOutboxStorage : IEventOutboxStorage, IDiscardable
         TimeSpan leaseDuration,
         CancellationToken cancellationToken = default)
     {
-        // Shared by every round, so that an entry claimed by one is never due again for the next.
+        // Shared by every round, so that a lease taken by one still holds for the next.
         var now = DateTimeOffset.UtcNow;
         var entries = new List<OutboxEntry>();
 
         // Unreadable rows took places in the batch. Left short, it would look like the end of the backlog, and the
-        // dispatcher would wait for its next poll with readable entries still pending.
+        // dispatcher would wait for its next poll with readable entries still pending. Without a positive lease the
+        // next round would claim the same entries again, so there is only one.
         while (await ClaimIntoAsync(entries, maxCount - entries.Count, now, leaseDuration, cancellationToken) &&
-               entries.Count < maxCount)
+               entries.Count < maxCount && leaseDuration > TimeSpan.Zero)
         {
         }
 

@@ -483,6 +483,24 @@ public abstract class AdoNetEventOutboxStorageTests
     }
 
     [Fact]
+    public async Task ClaimPendingEventsAsync_WithAZeroLeaseAndAnUnreadableRow_ReturnsEachEntryOnce()
+    {
+        // Arrange (Given) — a lease that is already over leaves the readable entry claimable by the same call
+        await using var database = await TestDatabase.CreateAsync(Engine, Token);
+        var storage = database.CreateStorage();
+        await storage.AddAsync(new OutboxTestEvent("readable"), NoHeaders, Token);
+        await Task.Delay(5, Token);
+        await storage.AddAsync(new UnreadableTestEvent(), NoHeaders, Token);
+
+        // Act (When)
+        var claimed = await storage.ClaimPendingEventsAsync(2, TimeSpan.Zero, Token);
+
+        // Assert (Then)
+        Assert.Equal("readable", ((OutboxTestEvent)Assert.Single(claimed).Event).Name);
+        Assert.Equal(1, await storage.GetDeadLetterCountAsync(Token));
+    }
+
+    [Fact]
     public async Task GetDeadLetterEventsAsync_WithAnUnreadableRow_ReturnsTheReadableOnesAndCountsBoth()
     {
         // Arrange (Given)
