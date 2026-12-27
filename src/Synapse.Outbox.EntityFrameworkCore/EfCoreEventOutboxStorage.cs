@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Text.Json;
+using System.Transactions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -36,7 +37,8 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     private readonly ILogger _logger;
     private readonly IOutboxEventSerializer _serializer;
 
-    // Maps an event instance (by reference) to every outbox row this storage instance created for it.
+    // Maps an event instance (by reference) to every outbox row this storage instance created for it outside a
+    // transaction.
     // A list rather than a single id because the same event reference can legitimately be added more
     // than once, and DiscardAsync must then take all of its rows back — matching
     // InMemoryEventOutboxStorage.DiscardAsync, which discards every stored item whose event reference
@@ -111,6 +113,14 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             // SaveChangesAsync silently re-attempt the very insert that just failed.
             _context.Entry(entity).State = EntityState.Detached;
             return saveResult;
+        }
+
+        // Not remembered for DiscardAsync: whether the row exists is up to that transaction alone.
+        if (_context.Database.CurrentTransaction is not null
+            || _context.Database.GetEnlistedTransaction() is not null
+            || Transaction.Current is not null)
+        {
+            return Result.Success();
         }
 
         if (!_storedByReference.TryGetValue(@event, out var ids))
@@ -384,6 +394,10 @@ public sealed class EfCoreEventOutboxStorage<TContext>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     Only takes back entries stored outside a transaction. The others exist only if their transaction
+    ///     committed, and the application's data with it.
+    /// </remarks>
     public async ValueTask<Result> DiscardAsync(IReadOnlyCollection<IEvent> events,
         CancellationToken cancellationToken = default)
     {
@@ -403,16 +417,36 @@ public sealed class EfCoreEventOutboxStorage<TContext>
             return Result.Success();
         }
 
-        var entities = await _context.Set<OutboxEntity>()
-            .Where(e => ids.Contains(e.Id) && !e.Processed && !e.DeadLetter)
-            .ToListAsync(cancellationToken);
-
-        foreach (var entity in entities)
+        try
         {
-            entity.Discarded = true;
+            // Not SaveChangesAsync: the context belongs to the application, whose unsaved changes must stay unsaved.
+            await _context.Set<OutboxEntity>()
+                .Where(e => ids.Contains(e.Id) && !e.Processed && !e.DeadLetter)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(e => e.Discarded, true), cancellationToken);
+        }
+        catch (DbException ex)
+        {
+            return Result.Failure(ex.Message);
         }
 
-        return await TrySaveChangesAsync(cancellationToken);
+        foreach (var id in ids)
+        {
+            DetachStale(id);
+        }
+
+        return Result.Success();
+    }
+
+    /// <summary>
+    ///     Stops tracking a row updated behind the change tracker's back. The context tracks the row when it is also
+    ///     the one that stored it, and would keep answering with the values from before the update.
+    /// </summary>
+    private void DetachStale(Guid id)
+    {
+        if (_context.Set<OutboxEntity>().Local.FindEntry(id) is { State: EntityState.Unchanged } stale)
+        {
+            stale.State = EntityState.Detached;
+        }
     }
 
     /// <summary>
@@ -499,13 +533,7 @@ public sealed class EfCoreEventOutboxStorage<TContext>
                     cancellationToken);
             if (updated > 0)
             {
-                // The context still tracks the row when it is also the one that stored it, and would keep answering
-                // with the values from before the update.
-                if (_context.Set<OutboxEntity>().Local.FindEntry(id) is { State: EntityState.Unchanged } stale)
-                {
-                    stale.State = EntityState.Detached;
-                }
-
+                DetachStale(id);
                 _logger.LogError(
                     "Outbox item {OutboxItemId} cannot be read and was moved to the dead-letter queue: {Reason}",
                     id, reason);
