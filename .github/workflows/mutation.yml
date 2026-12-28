@@ -4,7 +4,7 @@ name: Mutation Testing
 # On a PR, only the mutants in changed files, or covered by changed tests, are run.
 on:
   pull_request:
-    branches: [main, v4]
+    branches: [main]
     paths:
       - "src/Synapse/**"
       - "src/Synapse.Authorization/**"
