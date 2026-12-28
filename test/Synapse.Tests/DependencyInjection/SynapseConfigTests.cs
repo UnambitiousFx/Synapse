@@ -140,6 +140,22 @@ public sealed class SynapseConfigTests
         Assert.IsType<DefaultContextFactory>(factory);
     }
 
+    [Fact]
+    public void UseDefaultContextFactory_AfterUseSlimContextFactory_ReplacesIt()
+    {
+        // Arrange (Given)
+        using var services = new ServiceCollection()
+            .AddSynapse(cfg => cfg.UseSlimContextFactory().UseDefaultContextFactory())
+            .AddLogging()
+            .BuildServiceProvider();
+
+        // Act (When)
+        var factory = services.GetRequiredService<IContextFactory>();
+
+        // Assert (Then)
+        Assert.IsType<DefaultContextFactory>(factory);
+    }
+
     // ── UseContextFactory<T> ─────────────────────────────────────────────────
 
     [Fact]
@@ -486,6 +502,58 @@ public sealed class SynapseConfigTests
         Assert.True(result.IsSuccess);
     }
 
+    [Fact]
+    public async Task RegisterRequestHandlerWhen_VoidRequest_DispatchesThroughTheInvoker()
+    {
+        // Arrange (Given)
+        await using var services = new ServiceCollection()
+            .AddSynapse(cfg => cfg.RegisterRequestHandlerWhen<RequestExampleHandler, RequestExample>(() => true))
+            .AddLogging()
+            .BuildServiceProvider();
+
+        // Act (When) — typed as the interface, so the invoker needs the recorded dispatcher.
+        IRequest request = new RequestExample();
+        var result = await services.GetRequiredService<IInvoker>()
+            .InvokeAsync(request, TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task AddRegisterGroup_WithAVoidRequestHandler_DispatchesThroughTheInvoker()
+    {
+        // Arrange (Given)
+        await using var services = new ServiceCollection()
+            .AddSynapse(cfg => cfg.AddRegisterGroup(new VoidRequestGroup()))
+            .AddLogging()
+            .BuildServiceProvider();
+
+        // Act (When)
+        IRequest request = new RequestExample();
+        var result = await services.GetRequiredService<IInvoker>()
+            .InvokeAsync(request, TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task RegisterEventHandlerWhen_ConditionTrue_DescribesTheEventByType()
+    {
+        // Arrange (Given)
+        await using var services = new ServiceCollection()
+            .AddSynapse(cfg => cfg.RegisterEventHandlerWhen<EventExampleHandler1, EventExample>(() => true))
+            .AddLogging()
+            .BuildServiceProvider();
+
+        // Act (When)
+        var description = services.GetRequiredService<IPipelineDescriber>().DescribeEvent(typeof(EventExample));
+
+        // Assert (Then)
+        Assert.NotNull(description);
+    }
+
     // ── RegisterEventHandler — delegate body + type mismatch ─────────────────
 
     [Fact]
@@ -646,6 +714,14 @@ public sealed class SynapseConfigTests
 
         public ValueTask<TimeSpan?> GetOldestPendingAgeAsync(CancellationToken cancellationToken = default)
             => ValueTask.FromResult<TimeSpan?>(null);
+    }
+
+    private sealed class VoidRequestGroup : IRegisterGroup
+    {
+        public void Register(IDependencyInjectionBuilder builder)
+        {
+            builder.RegisterRequestHandler<RequestExampleHandler, RequestExample>();
+        }
     }
 
     private sealed class TestRegisterGroupWithDispatchers : IRegisterGroup, IEventDispatcherRegistration

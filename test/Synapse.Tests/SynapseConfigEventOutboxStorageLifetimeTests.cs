@@ -100,6 +100,24 @@ public sealed class SynapseConfigEventOutboxStorageLifetimeTests
         Assert.NotNull(metrics);
     }
 
+    [Fact]
+    public void SetEventOutboxStorage_WithTheStorageAlreadyRegistered_SharesItsInstance()
+    {
+        // Arrange (Given) — known issue 071: a second descriptor would mean a second instance per scope.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddScoped<RecordingOutboxStorage>();
+        services.AddSynapse(cfg => cfg.SetEventOutboxStorage<RecordingOutboxStorage>());
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        // Act (When)
+        var storage = scope.ServiceProvider.GetRequiredService<IEventOutboxStorage>();
+
+        // Assert (Then)
+        Assert.Same(scope.ServiceProvider.GetRequiredService<RecordingOutboxStorage>(), storage);
+    }
+
     private sealed class RecordingOutboxStorage : IEventOutboxStorage
     {
         public ValueTask<UnambitiousFx.Functional.Result> AddAsync<TEvent>(TEvent @event,
