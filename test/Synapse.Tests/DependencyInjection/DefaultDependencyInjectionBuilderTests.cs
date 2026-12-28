@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Synapse.Abstractions;
+using UnambitiousFx.Synapse.Pipelines;
 using UnambitiousFx.Synapse.Resolvers;
 
 namespace UnambitiousFx.Synapse.Tests.DependencyInjection;
@@ -64,6 +65,27 @@ public sealed class DefaultDependencyInjectionBuilderTests
             x.ServiceType == typeof(IEventHandler<TestEvent>) &&
             x.ImplementationType == typeof(TestEventHandler));
         Assert.DoesNotContain(services, x =>
+            x.ServiceType == typeof(IStreamRequestHandler<TestStreamRequest, int>) &&
+            x.ImplementationType == typeof(ProxyStreamRequestHandler<TestStreamRequestHandler, TestStreamRequest, int>));
+    }
+
+    [Fact]
+    public void Apply_WithVoidAndStreamConditionsTrue_RegistersTheHandlers()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+        builder.RegisterRequestHandlerWhen<TestRequestHandler, TestRequest>(() => true);
+        builder.RegisterStreamRequestHandlerWhen<TestStreamRequestHandler, TestStreamRequest, int>(() => true);
+
+        // Act (When)
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IRequestHandler<TestRequest>) &&
+            x.ImplementationType == typeof(ProxyRequestHandler<TestRequestHandler, TestRequest>));
+        Assert.Contains(services, x =>
             x.ServiceType == typeof(IStreamRequestHandler<TestStreamRequest, int>) &&
             x.ImplementationType == typeof(ProxyStreamRequestHandler<TestStreamRequestHandler, TestStreamRequest, int>));
     }
@@ -276,6 +298,122 @@ public sealed class DefaultDependencyInjectionBuilderTests
             x.ImplementationType == typeof(TestStreamBehavior));
     }
 
+    [Fact]
+    public void RegisterResultPipelineBehavior_NoResponse_RegistersBehaviorInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.RegisterResultPipelineBehavior<TestNoResponseResultBehavior, TestRequest>();
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IResultPipelineBehavior<TestRequest, Result>) &&
+            x.ImplementationType == typeof(TestNoResponseResultBehavior));
+    }
+
+    [Fact]
+    public void RegisterResultPipelineBehavior_WithResponse_RegistersBehaviorInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.RegisterResultPipelineBehavior<TestWithResponseResultBehavior, TestRequestWithResponse, int>();
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IResultPipelineBehavior<TestRequestWithResponse, Result<int>>) &&
+            x.ImplementationType == typeof(TestWithResponseResultBehavior));
+    }
+
+    [Fact]
+    public void RegisterCqrsBoundaryEnforcement_WithResponse_RegistersBehaviorInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.RegisterCqrsBoundaryEnforcement<TestRequestWithResponse, int>();
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IRequestPipelineBehavior<TestRequestWithResponse, int>) &&
+            x.ImplementationType == typeof(CqrsBoundaryEnforcementBehavior<TestRequestWithResponse, int>));
+    }
+
+    [Fact]
+    public void RegisterValidator_NoResponse_RegistersValidatorInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.RegisterValidator<TestRequestValidator, TestRequest>();
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IRequestValidator<TestRequest>) &&
+            x.ImplementationType == typeof(TestRequestValidator));
+    }
+
+    [Fact]
+    public void RegisterValidator_WithResponse_RegistersValidatorInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.RegisterValidator<TestRequestWithResponseValidator, TestRequestWithResponse, int>();
+        builder.Apply(services);
+
+        // Assert (Then)
+        Assert.Contains(services, x =>
+            x.ServiceType == typeof(IRequestValidator<TestRequestWithResponse>) &&
+            x.ImplementationType == typeof(TestRequestWithResponseValidator));
+    }
+
+    [Fact]
+    public void ConfigureBehaviorOrdering_RegistersTheRuleInServiceCollection()
+    {
+        // Arrange (Given)
+        var services = new ServiceCollection();
+        var builder = new DefaultDependencyInjectionBuilder();
+
+        // Act (When)
+        builder.ConfigureBehaviorOrdering(typeof(TestNoResponseBehavior), PipelineStage.Validation);
+        builder.Apply(services);
+
+        // Assert (Then)
+        var rule = Assert.Single(services, x => x.ServiceType == typeof(BehaviorOrderingRule));
+        Assert.Equal(new BehaviorOrderingRule(typeof(TestNoResponseBehavior), PipelineStage.Validation, null, null),
+            rule.ImplementationInstance);
+    }
+
+    [Fact]
+    public void RegisterEventHandlerWhen_ConditionTrue_PopulatesEventProbesAfterApply()
+    {
+        // Arrange (Given)
+        var builder = new DefaultDependencyInjectionBuilder();
+        builder.RegisterEventHandlerWhen<TestEventHandler, TestEvent>(() => true);
+
+        // Act (When)
+        builder.Apply(new ServiceCollection());
+
+        // Assert (Then)
+        Assert.Contains(typeof(TestEvent), builder.EventProbes.Keys);
+    }
+
     // ── Dispatcher delegate invocation ───────────────────────────────────────
 
     [Fact]
@@ -374,6 +512,73 @@ public sealed class DefaultDependencyInjectionBuilderTests
         Assert.True(results[0].IsSuccess);
     }
 
+    [Fact]
+    public async Task RegisterRequestHandlerWhen_WithResponse_DispatcherDelegate_InvokesHandler()
+    {
+        // Arrange (Given)
+        var builder = new DefaultDependencyInjectionBuilder();
+        builder.RegisterRequestHandlerWhen<TestRequestWithResponseHandler, TestRequestWithResponse, int>(() => true);
+        builder.Apply(new ServiceCollection());
+        var func = (Func<IRequest<int>, IDependencyResolver, CancellationToken, ValueTask<Result<int>>>)
+            builder.RequestDispatchers[typeof(TestRequestWithResponse)];
+        var resolver = new FakeDependencyResolver(new Dictionary<Type, object>
+        {
+            [typeof(IRequestHandler<TestRequestWithResponse, int>)] = new TestRequestWithResponseHandler()
+        });
+
+        // Act (When)
+        var result = await func(new TestRequestWithResponse(), resolver, TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.TryGet(out var value, out _));
+        Assert.Equal(1, value);
+    }
+
+    [Fact]
+    public async Task RegisterRequestHandlerWhen_VoidRequest_DispatcherDelegate_InvokesHandler()
+    {
+        // Arrange (Given)
+        var builder = new DefaultDependencyInjectionBuilder();
+        builder.RegisterRequestHandlerWhen<TestRequestHandler, TestRequest>(() => true);
+        builder.Apply(new ServiceCollection());
+        var func = (Func<IRequest, IDependencyResolver, CancellationToken, ValueTask<Result>>)
+            builder.VoidRequestDispatchers[typeof(TestRequest)];
+        var resolver = new FakeDependencyResolver(
+            new Dictionary<Type, object> { [typeof(IRequestHandler<TestRequest>)] = new TestRequestHandler() });
+
+        // Act (When)
+        var result = await func(new TestRequest(), resolver, TestContext.Current.CancellationToken);
+
+        // Assert (Then)
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task RegisterStreamRequestHandlerWhen_DispatcherDelegate_InvokesHandler()
+    {
+        // Arrange (Given)
+        var builder = new DefaultDependencyInjectionBuilder();
+        builder.RegisterStreamRequestHandlerWhen<TestStreamRequestHandler, TestStreamRequest, int>(() => true);
+        builder.Apply(new ServiceCollection());
+        var func = (Func<IStreamRequest<int>, IDependencyResolver, CancellationToken, IAsyncEnumerable<Result<int>>>)
+            builder.StreamRequestDispatchers[typeof(TestStreamRequest)];
+        var resolver = new FakeDependencyResolver(new Dictionary<Type, object>
+        {
+            [typeof(IStreamRequestHandler<TestStreamRequest, int>)] = new TestStreamRequestHandler()
+        });
+
+        // Act (When)
+        var results = new List<Result<int>>();
+        await foreach (var item in func(new TestStreamRequest(), resolver, TestContext.Current.CancellationToken))
+        {
+            results.Add(item);
+        }
+
+        // Assert (Then)
+        Assert.True(Assert.Single(results).TryGet(out var value, out _));
+        Assert.Equal(1, value);
+    }
+
     // ── Behavior fixtures ────────────────────────────────────────────────────
 
     private sealed record OtherTestEvent : IEvent;
@@ -402,6 +607,31 @@ public sealed class DefaultDependencyInjectionBuilderTests
         public ValueTask<Result<int>> HandleAsync(TestRequestWithResponse request,
             RequestHandlerDelegate<TestRequestWithResponse, int> next,
             CancellationToken cancellationToken = default) => next(request, cancellationToken);
+    }
+
+    private sealed class TestNoResponseResultBehavior : IResultPipelineBehavior<TestRequest, Result>
+    {
+        public ValueTask<Result> HandleAsync(TestRequest request, RequestNext<TestRequest, Result> next,
+            CancellationToken cancellationToken = default) => next.InvokeAsync(request, cancellationToken);
+    }
+
+    private sealed class TestWithResponseResultBehavior : IResultPipelineBehavior<TestRequestWithResponse, Result<int>>
+    {
+        public ValueTask<Result<int>> HandleAsync(TestRequestWithResponse request,
+            RequestNext<TestRequestWithResponse, Result<int>> next,
+            CancellationToken cancellationToken = default) => next.InvokeAsync(request, cancellationToken);
+    }
+
+    private sealed class TestRequestValidator : IRequestValidator<TestRequest>
+    {
+        public ValueTask<Result> ValidateAsync(TestRequest request, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(Result.Success());
+    }
+
+    private sealed class TestRequestWithResponseValidator : IRequestValidator<TestRequestWithResponse>
+    {
+        public ValueTask<Result> ValidateAsync(TestRequestWithResponse request,
+            CancellationToken cancellationToken = default) => ValueTask.FromResult(Result.Success());
     }
 
     private sealed class TestEventBehavior : IEventPipelineBehavior<TestEvent>

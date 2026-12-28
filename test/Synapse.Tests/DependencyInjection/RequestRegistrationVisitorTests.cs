@@ -112,7 +112,7 @@ public sealed class RequestRegistrationVisitorTests
         var services = new ServiceCollection().AddRequestRegistrationVisitor(visitor);
 
         // Act (When)
-        services.AddSynapse(cfg => cfg.AddRegisterGroup(new WhenGroup()));
+        services.AddSynapse(cfg => cfg.AddRegisterGroup(new WhenGroup(false)));
 
         // Assert (Then)
         Assert.Empty(visitor.Visits);
@@ -130,6 +130,53 @@ public sealed class RequestRegistrationVisitorTests
 
         // Assert (Then)
         Assert.Equal([("void", typeof(VoidRequest), (Type?)null)], visitor.Visits);
+    }
+
+    [Fact]
+    public void RegisterRequestHandlerWhen_WithResponseAndTrueCondition_Visits()
+    {
+        // Arrange (Given)
+        var visitor = new RecordingVisitor();
+        var services = new ServiceCollection().AddRequestRegistrationVisitor(visitor);
+
+        // Act (When)
+        services.AddSynapse(cfg => cfg.RegisterRequestHandlerWhen<TypedHandler, TypedRequest, string>(() => true));
+
+        // Assert (Then)
+        Assert.Equal([("typed", typeof(TypedRequest), typeof(string))], visitor.Visits);
+    }
+
+    [Fact]
+    public void RegisterHandlersWhen_BuilderTrueCondition_VisitsEveryShape()
+    {
+        // Arrange (Given)
+        var visitor = new RecordingVisitor();
+        var services = new ServiceCollection().AddRequestRegistrationVisitor(visitor);
+
+        // Act (When)
+        services.AddSynapse(cfg => cfg.AddRegisterGroup(new WhenGroup(true)));
+
+        // Assert (Then)
+        Assert.Equivalent(new[]
+        {
+            ("void", typeof(VoidRequest), null),
+            ("typed", typeof(TypedRequest), typeof(string)),
+            ("stream", typeof(StreamRequest), (Type?)typeof(int))
+        }, visitor.Visits, true);
+    }
+
+    [Fact]
+    public void RegisterStreamRequestHandler_FromAGroup_Visits()
+    {
+        // Arrange (Given)
+        var visitor = new RecordingVisitor();
+        var services = new ServiceCollection().AddRequestRegistrationVisitor(visitor);
+
+        // Act (When)
+        services.AddSynapse(cfg => cfg.AddRegisterGroup(new StreamGroup()));
+
+        // Assert (Then)
+        Assert.Equal([("stream", typeof(StreamRequest), (Type?)typeof(int))], visitor.Visits);
     }
 
     [Fact]
@@ -181,12 +228,21 @@ public sealed class RequestRegistrationVisitorTests
         }
     }
 
-    private sealed class WhenGroup : IRegisterGroup
+    private sealed class WhenGroup(bool condition) : IRegisterGroup
     {
         public void Register(IDependencyInjectionBuilder builder)
         {
-            builder.RegisterRequestHandlerWhen<VoidHandler, VoidRequest>(() => false);
-            builder.RegisterStreamRequestHandlerWhen<StreamHandler, StreamRequest, int>(() => false);
+            builder.RegisterRequestHandlerWhen<VoidHandler, VoidRequest>(() => condition);
+            builder.RegisterRequestHandlerWhen<TypedHandler, TypedRequest, string>(() => condition);
+            builder.RegisterStreamRequestHandlerWhen<StreamHandler, StreamRequest, int>(() => condition);
+        }
+    }
+
+    private sealed class StreamGroup : IRegisterGroup
+    {
+        public void Register(IDependencyInjectionBuilder builder)
+        {
+            builder.RegisterStreamRequestHandler<StreamHandler, StreamRequest, int>();
         }
     }
 

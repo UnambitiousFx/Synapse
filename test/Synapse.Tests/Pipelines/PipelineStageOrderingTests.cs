@@ -581,6 +581,209 @@ public sealed class PipelineStageOrderingTests
         Assert.Equal(PipelineStage.Observability, description.Stage);
     }
 
+    // ── Cached plans ─────────────────────────────────────────────────────────
+
+    [Fact]
+    public void Sort_WithFewerThanTwoItems_ReturnsTheSameArray()
+    {
+        // Arrange (Given)
+        var items = new object[] { new VariableOrder(1) };
+
+        // Act (When)
+        var sorted = new PipelineOrdering([]).Sort(typeof(Command), items, item => item);
+
+        // Assert (Then)
+        Assert.Same(items, sorted);
+    }
+
+    [Fact]
+    public void Sort_WhenTheSameBehaviorsComeBack_ReusesThePlan()
+    {
+        // Arrange (Given) — planning reads every behavior again, so the number of reads tells whether it happened.
+        var ordering = new PipelineOrdering([]);
+        ordering.Sort(typeof(Command), Items(), item => item);
+        var reads = 0;
+
+        // Act (When)
+        ordering.Sort(typeof(Command), Items(), item =>
+        {
+            reads++;
+            return item;
+        });
+
+        // Assert (Then)
+        Assert.Equal(2, reads);
+
+        static object[] Items() => [new VariableOrder(2), new VariableOrder(1)];
+    }
+
+    [Fact]
+    public void Sort_WhenAnOrderChanges_ResolvesTheOrderAgain()
+    {
+        // Arrange (Given)
+        var ordering = new PipelineOrdering([]);
+        ordering.Sort(typeof(Command), [new VariableOrder(1), new VariableOrder(2)], item => item);
+        var items = new[] { new VariableOrder(2), new VariableOrder(1) };
+
+        // Act (When)
+        var sorted = ordering.Sort(typeof(Command), items, item => item);
+
+        // Assert (Then)
+        Assert.Equal([items[1], items[0]], sorted);
+    }
+
+    [Fact]
+    public void Sort_WhenABehaviorTypeChanges_ResolvesTheOrderAgain()
+    {
+        // Arrange (Given) — same Orders as the cached plan; only the declared stage of the new type moves it.
+        var log = new Log();
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(StagedValidation), PipelineStage.Validation, null, null)
+        ]);
+        ordering.Sort<object>(typeof(Command), [new Unordered(log), new StagedObservability(log)], item => item);
+        var items = new object[] { new Unordered(log), new StagedValidation(log) };
+
+        // Act (When)
+        var sorted = ordering.Sort(typeof(Command), items, item => item);
+
+        // Assert (Then)
+        Assert.Equal([items[1], items[0]], sorted);
+    }
+
+    [Fact]
+    public void Sort_WhenTheNumberOfBehaviorsChanges_ResolvesTheOrderAgain()
+    {
+        // Arrange (Given) — the two remaining behaviors match the start of the cached plan, whose first position is
+        // the third behavior.
+        var ordering = new PipelineOrdering([]);
+        ordering.Sort(typeof(Command), [new VariableOrder(2), new VariableOrder(3), new VariableOrder(1)],
+            item => item);
+        var items = new[] { new VariableOrder(2), new VariableOrder(3) };
+
+        // Act (When)
+        var sorted = ordering.Sort(typeof(Command), items, item => item);
+
+        // Assert (Then)
+        Assert.Equal(items, sorted);
+    }
+
+    // ── Closed and open-generic rules together ───────────────────────────────
+
+    [Fact]
+    public void Sort_WithBeforeOnTheClosedAndTheOpenRule_AppliesBoth()
+    {
+        // Arrange (Given)
+        var log = new Log();
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<Query, int>), null, typeof(Unordered), null),
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<,>), null, typeof(StagedObservability), null)
+        ]);
+        var items = new object[]
+        {
+            new Unordered(log), new StagedObservability(log), new ActorBehavior<Query, int>(log)
+        };
+
+        // Act (When)
+        var sorted = ordering.Sort(typeof(Query), items, item => item);
+
+        // Assert (Then)
+        Assert.Equal([items[2], items[0], items[1]], sorted);
+    }
+
+    [Fact]
+    public void Sort_WithAfterOnTheClosedAndTheOpenRule_AppliesBoth()
+    {
+        // Arrange (Given)
+        var log = new Log();
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<Query, int>), null, null, typeof(Unordered)),
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<,>), null, null, typeof(StagedObservability))
+        ]);
+        var items = new object[]
+        {
+            new ActorBehavior<Query, int>(log), new Unordered(log), new StagedObservability(log)
+        };
+
+        // Act (When)
+        var sorted = ordering.Sort(typeof(Query), items, item => item);
+
+        // Assert (Then)
+        Assert.Equal([items[1], items[2], items[0]], sorted);
+    }
+
+    [Fact]
+    public void StageOf_WithTheStageOnTheClosedRuleOnly_ReturnsIt()
+    {
+        // Arrange (Given)
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<Query, int>), PipelineStage.Validation, null, null),
+            BehaviorOrderingRule.Create(typeof(ActorBehavior<,>), null, typeof(Unordered), null)
+        ]);
+
+        // Act (When)
+        var stage = ordering.StageOf(new ActorBehavior<Query, int>(new Log()));
+
+        // Assert (Then)
+        Assert.Equal(PipelineStage.Validation, stage);
+    }
+
+    // ── AreOrdered, Matches, DisplayName ─────────────────────────────────────
+
+    [Fact]
+    public void AreOrdered_WithSeveralBeforeConstraints_NeedsOnlyOneToMatch()
+    {
+        // Arrange (Given)
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(Order10A), null, typeof(Order10C), null),
+            BehaviorOrderingRule.Create(typeof(Order10A), null, typeof(Order10B), null)
+        ]);
+
+        // Act (When)
+        var ordered = ordering.AreOrdered([typeof(Order10A), typeof(Order10B)], typeof(Order10A), typeof(Order10B));
+
+        // Assert (Then)
+        Assert.True(ordered);
+    }
+
+    [Fact]
+    public void AreOrdered_WithAStageButNoConstraint_ReturnsFalse()
+    {
+        // Arrange (Given)
+        var ordering = new PipelineOrdering([
+            BehaviorOrderingRule.Create(typeof(Order10A), PipelineStage.Observability, null, null)
+        ]);
+
+        // Act (When)
+        var ordered = ordering.AreOrdered([typeof(Order10A), typeof(Order10B)], typeof(Order10A), typeof(Order10B));
+
+        // Assert (Then)
+        Assert.False(ordered);
+    }
+
+    [Fact]
+    public void Matches_WithANonGenericTypeAndAnOpenGenericTarget_ReturnsFalse()
+    {
+        // Act (When)
+        var matches = PipelineOrdering.Matches(typeof(Unordered), typeof(AuditBehavior<,>));
+
+        // Assert (Then)
+        Assert.False(matches);
+    }
+
+    [Theory]
+    [InlineData(typeof(Unordered), "Unordered")]
+    [InlineData(typeof(AuditBehavior<,>), "AuditBehavior<,>")]
+    [InlineData(typeof(AuditBehavior<Query, int>), "AuditBehavior<Query, Int32>")]
+    [InlineData(typeof(List<int>.Enumerator), "Enumerator<Int32>")]
+    public void DisplayName_WithAType_ReturnsAReadableName(Type type, string expected)
+    {
+        // Act (When)
+        var name = PipelineOrdering.DisplayName(type);
+
+        // Assert (Then)
+        Assert.Equal(expected, name);
+    }
+
     // ── PipelineStages ───────────────────────────────────────────────────────
 
     [Theory]
