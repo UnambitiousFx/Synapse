@@ -11,7 +11,6 @@
     <PackageVersion Include="AWSSDK.DynamoDBv2" Version="4.1.100.1" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <PackageVersion Include="JetBrains.Annotations" Version="2026.2.0" />
-    <PackageVersion Include="System.Text.Json" Version="10.0.16"/>
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.101" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
@@ -47,7 +46,7 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="11.0.1" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
     <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
-    <!-- Npgsql 11 dropped net8.0/net9.0 support; it ships net10.0-only assets, which net11.0 consumes via TFM forward compatibility. -->
+    <!-- Npgsql 11 ships net10.0-only assets, which net11.0 consumes via TFM forward compatibility. -->
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
@@ -72,46 +71,5 @@
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(TargetFramework)' == 'net9.0'">
-    <!-- ModelContextProtocol 2.5 dropped its net8.0/net9.0 assets; its netstandard2.0 ones fail there with a MissingMethodException when tools are created. -->
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
-    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.1" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.23" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="9.0.23" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="9.0.23" />
-    <PackageVersion Include="Npgsql" Version="10.0.4" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
-    <PackageVersion Include="ModelContextProtocol" Version="2.4.1" />
-    <PackageVersion Include="ModelContextProtocol.Core" Version="2.4.1" />
-    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="8.0.34" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" Version="8.0.34" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" />
-    <PackageVersion Include="Microsoft.Extensions.Options.ConfigurationExtensions" Version="8.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="8.0.34" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational" Version="8.0.34" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.34" />
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="8.0.2" />
-    <PackageVersion Include="Npgsql" Version="10.0.4" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
   </ItemGroup>
 </Project>

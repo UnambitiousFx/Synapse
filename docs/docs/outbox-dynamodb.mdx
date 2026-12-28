@@ -173,8 +173,6 @@ The package is compatible with Native AOT, provided you add the
   consistency, two Regions can dispatch the same event.
 - Writes made with `DynamoDBContext` or the document model cannot share a transaction with an event. Convert the item
   with `ToAttributeMap()` and send it with the low-level client.
-- On .NET 8 and .NET 9, a dependency of the AWS SDK (`System.IO.Hashing`) emits a build warning about the target
-  framework.
 
 ### Entries that cannot be read
 

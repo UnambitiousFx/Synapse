@@ -1,10 +1,22 @@
 ---
 sidebar_position: 13.6
 title: Migrating to v4
-description: Breaking change in Synapse v4 — the built-in request validation runs before the transaction — and how to keep the previous order.
+description: Breaking changes in Synapse v4 — .NET 8 and .NET 9 are no longer supported, and the built-in request validation runs before the transaction — and how to update.
 ---
 
 # Migrating to v4
+
+## .NET 8 and .NET 9 are no longer supported
+
+Every package targets .NET 10 and .NET 11 only. .NET 8 and .NET 9 reached end of support on 2026-11-10, and several dependencies no longer support them.
+
+An application on .NET 8 or .NET 9 cannot use v4: it stays on 3.x until it upgrades. If you update the packages there anyway, the restore fails with `NU1202`, or, for `UnambitiousFx.Synapse` and `UnambitiousFx.Synapse.AspNetCore`, it succeeds and the build fails with `CS0246` because the types are missing. To upgrade:
+
+1. Target `net10.0` or `net11.0` in every project that references Synapse, and install an SDK at least as recent: .NET 10 for `net10.0`, .NET 11 for `net11.0`.
+2. Update the `UnambitiousFx.Synapse.*` packages to 4.x together.
+3. If you use `UnambitiousFx.Synapse.ModelContextProtocol` with `ModelContextProtocol` 2.4.x, move the latter to 2.5.0 or later. See [Model Context Protocol](./model-context-protocol.mdx#install).
+
+This change does not affect the API.
 
 ## Request validation runs before the transaction
 

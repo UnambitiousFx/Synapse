@@ -48,82 +48,25 @@
       "groupName": "system"
     },
     {
-      "description": "System.Text.Json is only referenced for net8.0/net9.0, where version 11 fails at run time with MissingMethodException (Microsoft.Extensions.AI, outbox tests). Stay on 10.x.",
+      "description": "These packages follow the .NET version and are pinned per target framework in Directory.Packages.props (10.x for net10.0, 11.x for net11.0). Lock each occurrence to its own major so Renovate never bumps both groups to the same version.",
       "matchManagers": ["nuget"],
-      "matchPackageNames": ["System.Text.Json"],
-      "allowedVersions": "/^10\\./"
-    },
-    {
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "System.Security.Cryptography.Pkcs"],
+      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "Microsoft.Bcl.Cryptography", "System.Security.Cryptography.Pkcs"],
       "matchCurrentVersion": "/^11\\./",
       "allowedVersions": "/^11\\./",
       "groupName": "microsoft net11"
     },
     {
       "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "System.Security.Cryptography.Pkcs"],
+      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "Microsoft.Bcl.Cryptography", "System.Security.Cryptography.Pkcs"],
       "matchCurrentVersion": "/^10\\./",
       "allowedVersions": "/^10\\./",
       "groupName": "microsoft net10"
-    },
-    {
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "System.Security.Cryptography.Pkcs"],
-      "matchCurrentVersion": "/^9\\./",
-      "allowedVersions": "/^9\\./",
-      "groupName": "microsoft net9"
-    },
-    {
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Extensions.**", "Microsoft.AspNetCore.**", "Microsoft.EntityFrameworkCore**", "System.Security.Cryptography.Pkcs"],
-      "matchCurrentVersion": "/^8\\./",
-      "allowedVersions": "/^8\\./",
-      "groupName": "microsoft net8"
-    },
-    {
-      "description": "Npgsql and Microsoft.Bcl.Cryptography are pinned per target framework in Directory.Packages.props (net8.0/net9.0 vs net10.0/net11.0), with a different major version in each group. Lock each occurrence to its own major so Renovate never bumps both groups to the same version and breaks the older TFMs.",
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Npgsql", "Microsoft.Bcl.Cryptography"],
-      "matchCurrentVersion": "/^11\\./",
-      "allowedVersions": "/^11\\./",
-      "groupName": "data clients v11"
-    },
-    {
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Npgsql", "Microsoft.Bcl.Cryptography"],
-      "matchCurrentVersion": "/^10\\./",
-      "allowedVersions": "/^10\\./",
-      "groupName": "data clients v10"
-    },
-    {
-      "description": "Microsoft.Data.SqlClient is pinned per target framework too (net8.0/net9.0 on 7.x, net10.0/net11.0 on 8.x); lock each occurrence to its own major for the same reason as above.",
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Data.SqlClient"],
-      "matchCurrentVersion": "/^8\\./",
-      "allowedVersions": "/^8\\./",
-      "groupName": "sqlclient v8"
-    },
-    {
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["Microsoft.Data.SqlClient"],
-      "matchCurrentVersion": "/^7\\./",
-      "allowedVersions": "/^7\\./",
-      "groupName": "sqlclient v7"
     },
     {
       "description": "ModelContextProtocol requires the exact same version of ModelContextProtocol.Core, so both move together.",
       "matchManagers": ["nuget"],
       "matchPackageNames": ["ModelContextProtocol", "ModelContextProtocol.Core"],
       "groupName": "mcp sdk"
-    },
-    {
-      "description": "ModelContextProtocol 2.5 no longer supports net8.0/net9.0: lock the occurrences of those TFMs to 2.4.x.",
-      "matchManagers": ["nuget"],
-      "matchPackageNames": ["ModelContextProtocol", "ModelContextProtocol.Core"],
-      "matchCurrentVersion": "/^2\\.4\\./",
-      "allowedVersions": "/^2\\.4\\./",
-      "groupName": "mcp sdk v2.4"
     }
   ]
 }

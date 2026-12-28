@@ -23,8 +23,6 @@
         Add a line here with each new TFM in LibraryTargetFrameworks. Renovate leaves these versions alone.
     -->
     <ItemGroup>
-        <SupportedRoslyn Include="4.8" />  <!-- net8.0 -->
-        <SupportedRoslyn Include="4.12" /> <!-- net9.0 -->
         <SupportedRoslyn Include="5.0" />  <!-- net10.0 -->
         <SupportedRoslyn Include="5.12" /> <!-- net11.0 -->
     </ItemGroup>
