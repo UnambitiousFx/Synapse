@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are released for the latest minor version of the current major version.
+Security fixes are released for the latest minor version of the current major version, and for the latest 3.x version.
 
 | Version | Supported |
 |---|---|
