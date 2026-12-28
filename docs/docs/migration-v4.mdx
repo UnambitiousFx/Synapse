@@ -1,7 +1,7 @@
 ---
 sidebar_position: 13.6
 title: Migrating to v4
-description: Breaking changes in Synapse v4 — .NET 8 and .NET 9 are no longer supported, and the built-in request validation runs before the transaction — and how to update.
+description: Breaking changes in Synapse v4 — .NET 8 and .NET 9 are no longer supported, the built-in request validation runs before the transaction, and custom configs and builders must implement `ConfigureBehaviorOrdering` — and how to update.
 ---
 
 # Migrating to v4
@@ -51,3 +51,9 @@ cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<,>), PipelineStag
 ```
 
 Validation then runs first in the `Handler` stage: inside the transaction, but still before the behaviors without an `Order`. To run it after one of them as well, name that behavior: `after: typeof(SimpleLoggingBehavior<,>)`.
+
+## `ConfigureBehaviorOrdering` must be implemented
+
+`ISynapseConfig.ConfigureBehaviorOrdering` and `IDependencyInjectionBuilder.ConfigureBehaviorOrdering` no longer have a default implementation. In v3, a class that did not implement them compiled, then threw `NotSupportedException` when it was called.
+
+This only concerns you if you implement one of these interfaces yourself, for example in a test double or a decorator: the build now fails with `CS0535`. Implement the method by passing the call to the config or builder you wrap. If your class cannot support ordering, throw: ignoring the declaration would silently change the order of the pipeline.
