@@ -35,8 +35,8 @@ internal sealed class OutboxDispatcherService : BackgroundService
 
     /// <remarks>
     ///     The options are validated here rather than in <see cref="ExecuteAsync" /> so an invalid configuration fails
-    ///     host startup on every target framework: from .NET 10, <see cref="BackgroundService.StartAsync" /> no longer
-    ///     runs <see cref="ExecuteAsync" /> synchronously, and a throw there would only fault the background task.
+    ///     host startup: <see cref="BackgroundService.StartAsync" /> does not run <see cref="ExecuteAsync" />
+    ///     synchronously, and a throw there would only fault the background task.
     /// </remarks>
     public override Task StartAsync(CancellationToken cancellationToken)
     {

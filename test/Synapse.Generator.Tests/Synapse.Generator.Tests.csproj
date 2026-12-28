@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
-        <!-- Override Directory.Build.props multi-targeting: generator tests only need net9.0 -->
-        <TargetFrameworks>net9.0</TargetFrameworks>
+        <!-- Override Directory.Build.props multi-targeting: generator tests only need net10.0 -->
+        <TargetFrameworks>net10.0</TargetFrameworks>
     </PropertyGroup>
 
     <ItemGroup>
