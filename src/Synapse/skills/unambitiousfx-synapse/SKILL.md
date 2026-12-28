@@ -162,6 +162,8 @@ public sealed class CreateTaskValidator : IRequestValidator<CreateTaskCommand>
 
 Without the generator: `cfg.AddValidator<CreateTaskValidator, CreateTaskCommand, Guid>()` **and** `cfg.RegisterRequestPipelineBehavior<RequestValidationBehavior<CreateTaskCommand, Guid>, CreateTaskCommand, Guid>()`. A failing validator stops the pipeline; the handler is not called.
 
+Validation runs at the start of `PipelineStage.Validation`: after `UnambitiousFx.Synapse.Authorization`, before the transaction and before any behavior without a stage or `Order`. Give your own authorization or logging behavior a stage if it must run first. For a validator that needs the transaction: `cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<,>), PipelineStage.Handler)`, and the same for `<>`.
+
 FluentValidation: reference `UnambitiousFx.Synapse.FluentValidation` and call `services.AddSynapseFluentValidation()`; every registered `IValidator<TRequest>` then runs for `Result` and `Result<T>` requests and a failure returns a `ValidationFailure` with field, message and code per error. Do not hand-write a FluentValidation behavior.
 
 ## Authorization

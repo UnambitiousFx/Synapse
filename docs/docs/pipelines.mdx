@@ -329,7 +329,7 @@ public sealed class LoggingBehavior<TRequest, TResponse>
 }
 ```
 
-`IOrderedPipelineBehavior` exposes three convenience positions: `First` (`uint.MinValue`), `Middle` (`uint.MaxValue / 2`), and `Last` (`uint.MaxValue`). For example, register logging at `First` so it captures the full round-trip, and validation closer to the handler.
+`IOrderedPipelineBehavior` exposes three convenience positions: `First` (`uint.MinValue`), `Middle` (`uint.MaxValue / 2`), and `Last` (`uint.MaxValue`). For example, register logging at `First` so it captures the full round-trip. The built-in validation runs at the start of the `Validation` [stage](#stages-and-relative-ordering), before transactions.
 
 ### Stages and relative ordering
 

@@ -73,6 +73,19 @@ flowchart TD
     Handler --> Success
 ```
 
+## Pipeline position
+
+Validation runs at the start of `PipelineStage.Validation`: after authorization and before [transactions](./transactions.mdx#pipeline-position), so an invalid request never opens a transaction. A behavior that declares neither a stage nor an `Order` runs after it, and does not see invalid requests.
+
+A validator that reads the database and relies on the transaction needs the validation inside it. Move the behavior to the `Handler` stage:
+
+```csharp
+cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<>), PipelineStage.Handler);
+cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<,>), PipelineStage.Handler);
+```
+
+Before v4, validation ran inside the transaction by default. See [Migrating to v4](./migration-v4.mdx).
+
 ## Multiple validators
 
 You can register as many validators as you like for the same request type. All validators run and their results are combined via `.Combine()`. If any fail, all failures are aggregated:
@@ -97,7 +110,7 @@ services.AddSynapse(cfg => cfg.AddRegisterGroup(new RegisterGroup()));
 services.AddSynapseFluentValidation(o => o.Order = IOrderedPipelineBehavior.Middle); // order is optional
 ```
 
-When a validator fails, the handler is not called and the result holds one `ValidationFailure` with every error of every validator. Each `ValidationError` keeps the property name (`Field`, `null` for object-level rules), the message and the FluentValidation error code. By default the behavior runs at the start of `PipelineStage.Validation` (`PipelineStages.StartOf(PipelineStage.Validation)`): after authorization and before transactions, so an invalid request never opens a transaction. Set `Order` to move it, for example to `IOrderedPipelineBehavior.Last` to run closest to the handler, like the built-in validation behavior.
+When a validator fails, the handler is not called and the result holds one `ValidationFailure` with every error of every validator. Each `ValidationError` keeps the property name (`Field`, `null` for object-level rules), the message and the FluentValidation error code. By default the behavior runs at the start of `PipelineStage.Validation` (`PipelineStages.StartOf(PipelineStage.Validation)`), like the built-in validation behavior. Set `Order` to move it, for example to `IOrderedPipelineBehavior.Last` to run closest to the handler, inside the transaction.
 
 The behaviors are registered closed, once per request type that `AddSynapse` registers a handler for (value-type requests included), so this package is Native-AOT compatible and trimming-safe on our side. Call `AddSynapse` and `AddSynapseFluentValidation` on the same `IServiceCollection`, in either order: a collection that never gets `AddSynapse` has no request type to validate. Your own `AbstractValidator<T>` rules are expression-based, so they remain subject to whatever FluentValidation itself supports under NativeAOT.
 
