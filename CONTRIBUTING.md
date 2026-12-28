@@ -322,7 +322,7 @@ cd test/Synapse.Authorization.Tests   # or Synapse.Tests, Synapse.FluentValidati
 dotnet stryker
 ```
 
-The report lands in `StrykerOutput/<timestamp>/reports/` (git-ignored). Runs are slow; core takes the longest. CI runs them weekly and on demand (Actions, "Mutation Testing"), and uploads the HTML and JSON reports as `mutation-report-<project>` artifacts; it is not a PR check.
+The report lands in `StrykerOutput/<timestamp>/reports/` (git-ignored). Runs are slow; core takes the longest. CI runs them weekly and on demand (Actions, "Mutation Testing"). On a PR that touches these projects or their tests, it only runs the mutants in changed files or covered by changed tests. Undetected mutants are listed in the run summary and never fail the job; the HTML and JSON reports are uploaded as `mutation-report-<project>` artifacts.
 
 Survivors that no test can reasonably catch (equivalent mutants, e.g. perf-only fast paths) are marked in the source with `// Stryker disable once <Mutator> : <reason>` instead of writing a test.
 
