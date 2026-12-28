@@ -61,7 +61,7 @@ builder.Services.AddSynapse(cfg =>
     // Pipeline order (outermost → innermost), decided by each behavior's IOrderedPipelineBehavior.Order
     // (default Last), NOT by registration order:
     //   [CqrsBoundaryEnforcement] → [Authorization:5] → [Metrics:10] → [Audit:20]
-    //     → [SimpleLogging] → [RequestValidation] → [Handler]
+    //     → [RequestValidation] → [SimpleLogging] → [Handler]
 
     // Host assembly (Tasks feature) — SOURCE-GENERATOR path. The generated RegisterGroup auto-registers
     // every [RequestHandler<>] / [EventHandler<>] / [StreamRequestHandler<>] / [Validator] and the

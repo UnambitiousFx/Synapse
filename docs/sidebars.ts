@@ -44,7 +44,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Project',
-      items: ['examples', 'changelog', 'using-with-ai', 'migration-v2'],
+      items: ['examples', 'changelog', 'using-with-ai', 'migration-v2', 'migration-v4'],
     },
   ],
 };

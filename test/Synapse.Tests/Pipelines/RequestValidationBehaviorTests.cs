@@ -293,25 +293,25 @@ public sealed class RequestValidationBehaviorTests
     }
 
     [Fact]
-    public void Order_IsLast_ForVoidBehavior()
+    public void Order_ByDefault_IsTheStartOfTheValidationStageForVoidBehavior()
     {
         // Arrange (Given)
         var behavior = new RequestValidationBehavior<ValidatedVoidRequest>(
             Array.Empty<IRequestValidator<ValidatedVoidRequest>>());
 
         // Assert (Then)
-        Assert.Equal(IOrderedPipelineBehavior.Last, behavior.Order);
+        Assert.Equal(PipelineStages.StartOf(PipelineStage.Validation), behavior.Order);
     }
 
     [Fact]
-    public void Order_IsLast_ForResponseBehavior()
+    public void Order_ByDefault_IsTheStartOfTheValidationStageForResponseBehavior()
     {
         // Arrange (Given)
         var behavior = new RequestValidationBehavior<ValidatedRequest, int>(
             Array.Empty<IRequestValidator<ValidatedRequest>>());
 
         // Assert (Then)
-        Assert.Equal(IOrderedPipelineBehavior.Last, behavior.Order);
+        Assert.Equal(PipelineStages.StartOf(PipelineStage.Validation), behavior.Order);
     }
 
     // ── Fixtures ─────────────────────────────────────────────────────────────
