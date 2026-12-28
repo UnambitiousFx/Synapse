@@ -104,7 +104,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
       dynamodb:
-        image: amazon/dynamodb-local:latest
+        image: amazon/dynamodb-local:3.3.2
         ports:
           - 8000:8000
         options: >-
