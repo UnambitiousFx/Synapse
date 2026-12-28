@@ -63,8 +63,8 @@ registration order:
   [Authorization:5]                  ← [PipelineBehavior]; only ISecuredRequest (short-circuit)
     [Metrics:10]                     ← [PipelineBehavior]; unconstrained
       [Audit:20]                     ← [PipelineBehavior]; only IAuditableRequest
-        [SimpleLogging]              ← global; ref-type requests/events
-          [RequestValidation]        ← from [Validator]; Last
+        [RequestValidation]          ← from [Validator]; start of the Validation stage
+          [SimpleLogging]            ← global; ref-type requests/events; Last
             [Handler]
 ```
 

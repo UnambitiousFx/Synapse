@@ -98,9 +98,9 @@ internal static class RegisterGroupFactory
 
         EmitBehaviorOrderings(sb, abstractionsNamespace, orderings);
 
-        // Emit validator registrations last so the validation behavior lands innermost (closest to the
-        // handler). Each call registers the validator and the closed RequestValidationBehavior that runs it;
-        // the behavior registration is deduplicated, so multiple validators for one request wire it once.
+        // Each call registers the validator and the closed RequestValidationBehavior that runs it (its Order, not
+        // the emit order, places it in the Validation stage). The behavior registration is deduplicated, so
+        // multiple validators for one request wire it once.
         EmitValidatorRegistrations(sb, validators);
 
         sb.AppendLine("    }");

@@ -1,0 +1,41 @@
+---
+sidebar_position: 13.6
+title: Migrating to v4
+description: Breaking change in Synapse v4 — the built-in request validation runs before the transaction — and how to keep the previous order.
+---
+
+# Migrating to v4
+
+## Request validation runs before the transaction
+
+`RequestValidationBehavior` (what `[Validator]` and `cfg.AddValidator` wire) used to run at `IOrderedPipelineBehavior.Last`, inside the transaction. It now runs at the start of `PipelineStage.Validation`, like the FluentValidation package.
+
+| | Invalid `ITransactional` request | Valid `ITransactional` request |
+|---|---|---|
+| v3 | begin → validate → roll back | begin → validate → handler → commit |
+| v4 | validate | validate → begin → handler → commit |
+
+Nothing to do if your validators only look at the request and your own behaviors all run in an earlier stage. Otherwise, check these cases:
+
+- **A validator that reads the database.** It no longer runs in the transaction: it does not see its isolation level or its locks, and the data can change between the check and the handler. Move a check that needs the transaction into the handler, or keep the previous order (below).
+- **An authorization behavior without a stage or an `Order`.** It now runs after validation, so a caller who is not allowed to run the request can receive validation errors, and validators run for them. Declare `PipelineStage.Authorization`. `UnambitiousFx.Synapse.Authorization` already runs before validation.
+- **Any other behavior that runs after the start of the `Validation` stage**, which includes every behavior without an `Order`, such as `SimpleLoggingBehavior` and `LoggingEnrichmentBehavior`. It no longer sees requests that fail validation. Declare an earlier stage if it must:
+
+  ```csharp
+  cfg.ConfigureBehaviorOrdering(typeof(SimpleLoggingBehavior<>), PipelineStage.Observability);
+  cfg.ConfigureBehaviorOrdering(typeof(SimpleLoggingBehavior<,>), PipelineStage.Observability);
+  ```
+
+- **A `Before = typeof(RequestValidationBehavior<,>)` constraint** on a behavior of the `Transaction` or `Handler` stage. It is now impossible and throws `PipelineOrderingException` when the pipeline is built (`SYN006` in `ValidateSynapse()`). Give that behavior an earlier stage.
+- **A request validated by both `RequestValidationBehavior` and the FluentValidation package.** Both now have the same default `Order`, so `ValidateSynapse()` reports a `SYN004` warning. Set the `Order` of one, for example `services.AddSynapseFluentValidation(o => o.Order = PipelineStages.StartOf(PipelineStage.Validation) + 1)`.
+
+If you already moved the validation with `ConfigureBehaviorOrdering(..., PipelineStage.Validation)`, you can remove those calls.
+
+### Keep validation inside the transaction
+
+```csharp
+cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<>), PipelineStage.Handler);
+cfg.ConfigureBehaviorOrdering(typeof(RequestValidationBehavior<,>), PipelineStage.Handler);
+```
+
+Validation then runs first in the `Handler` stage: inside the transaction, but still before the behaviors without an `Order`. To run it after one of them as well, name that behavior: `after: typeof(SimpleLoggingBehavior<,>)`.

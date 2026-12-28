@@ -245,8 +245,11 @@ itself, because that would also drop the outer command's own pending changes.
 
 The behavior runs at `TransactionBehaviorOptions.DefaultOrder` (`0x8000_0000`, just past
 `IOrderedPipelineBehavior.Middle`) by default: inside the behaviors at `First` (CQRS enforcement, outbox discard)
-and `Middle`, and outside the ones at `Last` (request validation), so validation runs inside the transaction.
-Change it with the options:
+and `Middle`, and outside the ones at `Last`. Request validation runs in the `Validation` stage, before the
+transaction, so an invalid request never opens one. To validate inside the transaction, see
+[Validation](./validation.mdx#pipeline-position).
+
+Change the position of the transaction with the options:
 
 ```csharp
 cfg.AddTransactions<EfCoreTransactionManager>(o => o.Order = 100);

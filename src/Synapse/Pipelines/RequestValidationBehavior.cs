@@ -13,9 +13,11 @@ public class RequestValidationBehavior<TRequest> : IRequestPipelineBehavior<TReq
     where TRequest : IRequest
 {
     /// <summary>
-    ///     Runs innermost (closest to the handler) so validation happens after all other behaviors.
+    ///     Runs at the start of <see cref="PipelineStage.Validation" />: after authorization and before transactions, so
+    ///     an invalid request is rejected before a transaction opens. Move it with
+    ///     <see cref="ISynapseConfig.ConfigureBehaviorOrdering" />.
     /// </summary>
-    public uint Order => IOrderedPipelineBehavior.Last;
+    public uint Order => PipelineStages.StartOf(PipelineStage.Validation);
 
     /// <summary>
     /// Represents a collection of validators responsible for validating a specific type of request.
@@ -78,9 +80,11 @@ public class RequestValidationBehavior<TRequest, TResponse> : IRequestPipelineBe
     private readonly IEnumerable<IRequestValidator<TRequest>> _validators;
 
     /// <summary>
-    ///     Runs innermost (closest to the handler) so validation happens after all other behaviors.
+    ///     Runs at the start of <see cref="PipelineStage.Validation" />: after authorization and before transactions, so
+    ///     an invalid request is rejected before a transaction opens. Move it with
+    ///     <see cref="ISynapseConfig.ConfigureBehaviorOrdering" />.
     /// </summary>
-    public uint Order => IOrderedPipelineBehavior.Last;
+    public uint Order => PipelineStages.StartOf(PipelineStage.Validation);
 
     /// <summary>
     ///     Represents a pipeline behavior that validates requests before they are processed by the appropriate request

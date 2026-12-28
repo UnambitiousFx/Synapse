@@ -5,6 +5,7 @@ using NSubstitute;
 using UnambitiousFx.Functional;
 using UnambitiousFx.Functional.Failures;
 using UnambitiousFx.Synapse.Abstractions;
+using UnambitiousFx.Synapse.Pipelines;
 
 namespace UnambitiousFx.Synapse.Authorization.Tests;
 
@@ -165,6 +166,31 @@ public sealed class AuthorizationPipelineTests
             typeof(ScopeAuthorizationBehavior<,>), typeof(RequestPolicyAuthorizationBehavior<,>),
             typeof(ResourceAuthorizationBehavior<,>), typeof(AuditBehavior<,>)
         ], types.Skip(types.IndexOf(typeof(ActorAuthorizationBehavior<,>))).Take(6));
+    }
+
+    [Fact]
+    public void Describe_WithAValidatorAndAnUnorderedBehavior_ValidatesRightAfterAuthorization()
+    {
+        // Arrange (Given) — registered before the validator, so registration order alone would run it first
+        var services = CreateServices(Principals.Authenticated(), cfg =>
+        {
+            cfg.RegisterRequestPipelineBehavior<UnorderedBehavior, RenameItem>();
+            cfg.AddValidator<RenameItemValidator, RenameItem>();
+        });
+        services.AddSynapseAuthorization();
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var describer = provider.GetRequiredService<IPipelineDescriber>();
+
+        // Act (When)
+        var description = describer.Describe<RenameItem>();
+
+        // Assert (Then)
+        Assert.NotNull(description);
+        Assert.Equal(
+        [
+            typeof(ResourceAuthorizationBehavior<RenameItem, Result>), typeof(RequestValidationBehavior<RenameItem>),
+            typeof(UnorderedBehavior)
+        ], description.Behaviors.Select(b => b.Type).TakeLast(3));
     }
 
     [Fact]
@@ -519,6 +545,24 @@ public sealed class AuthorizationPipelineTests
             configure?.Invoke(cfg);
         });
         return services;
+    }
+
+    private sealed class UnorderedBehavior : IRequestPipelineBehavior<RenameItem>
+    {
+        public ValueTask<Result> HandleAsync(RenameItem request,
+            RequestHandlerDelegate<RenameItem> next,
+            CancellationToken cancellationToken = default)
+        {
+            return next(request, cancellationToken);
+        }
+    }
+
+    private sealed class RenameItemValidator : IRequestValidator<RenameItem>
+    {
+        public ValueTask<Result> ValidateAsync(RenameItem request, CancellationToken cancellationToken = default)
+        {
+            return new ValueTask<Result>(Result.Success());
+        }
     }
 
     private sealed class SignInHandler(HandlerCalls calls) : IRequestHandler<SignIn>
