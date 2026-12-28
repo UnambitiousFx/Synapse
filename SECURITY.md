@@ -6,7 +6,8 @@ Security fixes are released for the latest minor version of the current major ve
 
 | Version | Supported |
 |---|---|
-| 2.x (latest minor) | ✅ |
+| 4.x (latest minor) | ✅ |
+| 3.x (latest version) | ✅ Security fixes only |
 | Older versions | ❌ |
 
 Releases are automatic: a fix merged on `main` is published to NuGet within minutes. Update to the latest version
